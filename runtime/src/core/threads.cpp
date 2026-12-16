@@ -38,6 +38,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+// After windows.h, which it needs.
+#include <tlhelp32.h>
 
 #include <process.h>
 #else
@@ -1601,6 +1603,10 @@ __declspec(selectany) volatile uint32_t tox2_pvp_pad_actors[4] = {0};
 __declspec(selectany) volatile uint8_t tox2_pvp_site_override[TOX2_PVP_SITES] = {0};
 __declspec(selectany) volatile uint8_t tox2_pvp_site_seen[TOX2_PVP_SITES] = {0};
 __declspec(selectany) void (*volatile tox2_pvp_site_cb)(uint32_t site, uint32_t fn) = nullptr;
+// Nonzero: the guard routine (fn_0005d2dc) gives no AC bonus; set while the AC limit runs a 1v1.
+__declspec(selectany) volatile uint32_t tox2_pvp_guard_ac_off = 0;
+// Nonzero: critical-hit AC bonuses are not held to 3 (fn_00249bb8); set together with the guard flag.
+__declspec(selectany) volatile uint32_t tox2_pvp_crit_ac_uncapped = 0;
 // Per-caller overrides for the same-team test in fn_00065ffc (ppu_chunk_007.c).
 __declspec(selectany) volatile uint32_t tox2_pvp_pair_site[64] = {0};
 __declspec(selectany) volatile uint32_t tox2_pvp_pair_caller[64] = {0};
@@ -1719,6 +1725,121 @@ void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
     if (seen.size() < 400 && seen.insert(line).second) tox2::logInfo("{}", line);
 }
 
+// AC probe (research, TOX2_PVP_ACPROBE=1): hardware write breakpoints (debug registers 0 and 1) on both players'
+// current AC word during 1v1. Each rise by exactly 1 records the writing guest thread's recent function entries, to
+// tell the game's bonus sources (guard, critical hit, perfect dodge) apart. The exception handler only copies into a
+// ring; the actor hook logs it.
+namespace {
+
+struct AcRise {
+    std::atomic<std::uint32_t> seq{0};  // index + 1 once the entry is filled
+    std::uint32_t player = 0;
+    bool ceiling = false;  // the AC ceiling changed, not the AC
+    std::uint32_t before = 0;
+    std::uint32_t after = 0;
+    std::uint32_t lr = 0;
+    std::array<std::uint32_t, 16> trace{};
+    std::array<std::uint32_t, 6> callers{};  // saved LRs up the guest stack: which code asked for the AC
+};
+
+constexpr std::uint32_t kAcRises = 64;
+std::array<AcRise, kAcRises> g_ac_rises;
+std::atomic<std::uint32_t> g_ac_rise_next{0};
+std::array<std::atomic<std::uintptr_t>, 4> g_ac_watch{};  // host addresses: AC of each player, then their ceilings
+std::array<std::atomic<std::uint32_t>, 4> g_ac_last{};
+std::atomic<const std::uint8_t*> g_ac_base{nullptr};
+
+#if defined(_WIN32)
+LONG CALLBACK acWatchHandler(EXCEPTION_POINTERS* info) {
+    if (info->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
+    const DWORD64 hits = info->ContextRecord->Dr6 & 0xfu;
+    if (hits == 0u) return EXCEPTION_CONTINUE_SEARCH;
+    // Slots 0 and 1: AC, rises by 1 recorded. Slots 2 and 3: the AC ceiling (+0x6efc), every change recorded.
+    for (std::uint32_t j = 0; j < 4u; j++) {
+        const std::uintptr_t at = g_ac_watch[j].load();
+        if ((hits & (1u << j)) == 0u || at == 0u) continue;
+        std::uint32_t raw = 0;
+        std::memcpy(&raw, reinterpret_cast<const void*>(at), sizeof raw);
+        const std::uint32_t value = std::byteswap(raw);
+        const std::uint32_t before = g_ac_last[j].exchange(value);
+        if (j < 2u ? value != before + 1u : value == before) continue;
+        const std::uint32_t index = g_ac_rise_next.fetch_add(1u);
+        AcRise& rise = g_ac_rises[index % kAcRises];
+        rise.player = j % 2u + 1u;
+        rise.ceiling = j >= 2u;
+        rise.before = before;
+        rise.after = value;
+        rise.trace = {};
+        rise.callers = {};
+        rise.lr = 0u;
+        if (const Tox2PpuContext* ctx = tox2::fatalContext()) {
+            rise.lr = static_cast<std::uint32_t>(ctx->lr);
+            for (std::uint32_t i = 0; i < rise.trace.size(); i++) {
+                rise.trace[i] = ctx->trace[(ctx->trace_pos - rise.trace.size() + i) & (kTox2TraceSize - 1)];
+            }
+            std::array<tox2::GuestFrame, 6> frames{};
+            const std::size_t count = tox2::walkGuestStack(*ctx, g_ac_base.load(), frames.data(), frames.size());
+            for (std::size_t i = 0; i < count; i++) rise.callers[i] = frames[i].lr;
+        }
+        rise.seq.store(index + 1u);
+    }
+    info->ContextRecord->Dr6 = 0;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+// Sets debug registers 0 and 1 on every thread of the process from a helper thread (a thread cannot change its own
+// debug registers while it runs). The helper takes no locks and allocates nothing while threads are suspended.
+void armAcWatch(const std::array<std::uintptr_t, 4>& at) {
+    static std::once_flag handler;
+    std::call_once(handler, [] { AddVectoredExceptionHandler(1, &acWatchHandler); });
+    std::thread([at] {
+        const DWORD self = GetCurrentThreadId();
+        const DWORD pid = GetCurrentProcessId();
+        const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snapshot == INVALID_HANDLE_VALUE) return;
+        THREADENTRY32 entry{};
+        entry.dwSize = sizeof entry;
+        for (BOOL more = Thread32First(snapshot, &entry); more; more = Thread32Next(snapshot, &entry)) {
+            if (entry.th32OwnerProcessID != pid || entry.th32ThreadID == self) continue;
+            const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE,
+                                             entry.th32ThreadID);
+            if (thread == nullptr) continue;
+            if (SuspendThread(thread) != static_cast<DWORD>(-1)) {
+                CONTEXT context{};
+                context.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+                if (GetThreadContext(thread, &context)) {
+                    // Slot n: local enable bit 2n, write-only (01) and 4 bytes (11) in bits 16+4n.
+                    context.Dr7 &= ~DWORD64{0xffff00ffu};
+                    context.Dr0 = at[0];
+                    context.Dr1 = at[1];
+                    context.Dr2 = at[2];
+                    context.Dr3 = at[3];
+                    for (std::uint32_t n = 0; n < 4u; n++) {
+                        if (at[n] != 0u) context.Dr7 |= (DWORD64{1} << (2u * n)) | (DWORD64{0xd} << (16u + 4u * n));
+                    }
+                    SetThreadContext(thread, &context);
+                }
+                ResumeThread(thread);
+            }
+            CloseHandle(thread);
+        }
+        CloseHandle(snapshot);
+    }).join();
+}
+#else
+void armAcWatch(const std::array<std::uintptr_t, 4>&) {}
+#endif
+
+bool acProbeWanted() {
+    static const bool wanted = [] {
+        const char* value = std::getenv("TOX2_PVP_ACPROBE");
+        return value != nullptr && value[0] == '1';
+    }();
+    return wanted;
+}
+
+}  // namespace
+
 void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
     constexpr std::uint32_t kActorBytes = 0x548;
     constexpr std::uint32_t kActorWords = kActorBytes / 4;
@@ -1819,6 +1940,8 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
         static std::uint32_t backOffFrom = 0;    // loser's actor, the point the winner runs away from
         static tox2::BackOffSteer backOffSteer;
         static bool roundResetSeen = false;
+        static bool roundTpDue = false;  // a round ended: both players get kRoundTp
+        constexpr std::uint32_t kRoundTp = 30;
         static std::uint32_t evenStatsOwner = 0;
         static std::array<std::uint32_t, 12> savedStats{};
         const std::lock_guard<std::mutex> lock(pvpMutex);
@@ -2152,6 +2275,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         const int winner = k == tox2::pvpPlayer1Slot() ? 1 : 0;
                         const std::uint32_t points = tox2::detail::g_pvp_score[winner].fetch_add(1) + 1u;
                         tox2::logInfo("PVP: round to player {} ({} points)", winner + 1, points);
+                        roundTpDue = true;
                         if (points < tox2::pvpRoundsToWin()) {
                             reviveAt[k] = now + std::chrono::seconds(3);
                             if (tox2::pvpBackOff()) startBackOff();
@@ -2257,6 +2381,18 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     lastHp[k] = hp;
                 }
             }
+            // Each finished round gives both players TP, winner and loser alike, up to their max TP (+0x28).
+            if (roundTpDue) {
+                roundTpDue = false;
+                for (const std::uint32_t slot : {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()}) {
+                    if (slot >= tox2::kPvpPartySlots || statusOf[slot] == 0u) continue;
+                    const std::uint32_t status = statusOf[slot];
+                    const std::uint32_t tp = tox2Read32(base, status + 0x14u);
+                    const std::uint32_t max_tp = tox2Read32(base, status + 0x28u);
+                    tox2Write32(base, status + 0x14u, std::min(tp + kRoundTp, std::max(max_tp, tp)));
+                }
+                tox2::logInfo("PVP: round gives both players {} TP", kRoundTp);
+            }
             if (tox2::detail::g_pvp_round_reset.load() && !roundResetSeen) {
                 roundResetSeen = true;  // this frame refilled both players
             } else if (roundResetSeen) {
@@ -2292,11 +2428,41 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     tox2::logInfo("PVP: even stats off");
                 }
             }
+            // Crit test (research): player 1's DEX, the stat that decides critical hits, times 10 in both stat copies
+            // (+0x48 and +0xc0, the sixth stat), put back when switched off or player 1 changes. Saving stays
+            // blocked meanwhile, through the same guard as the AC limit.
+            static std::uint32_t critTestOwner = 0;
+            {
+                static std::array<std::uint32_t, 2> savedDex{};
+                constexpr std::array<std::uint32_t, 2> kDex = {0x48u, 0xc0u};
+                const std::uint32_t p1 = tox2::pvpPlayer1Slot();
+                const std::uint32_t target = tox2::pvpCritTest() && p1 < tox2::kPvpPartySlots ? statusOf[p1] : 0u;
+                if (critTestOwner != target) {
+                    if (critTestOwner != 0u) {
+                        for (std::uint32_t i = 0; i < 2u; i++) tox2Write32(base, critTestOwner + kDex[i], savedDex[i]);
+                        tox2::logInfo("PVP: crit test off, DEX back to {}", savedDex[0]);
+                    }
+                    critTestOwner = target;
+                    if (target != 0u) {
+                        std::string stats;
+                        for (std::uint32_t i = 0; i < 6u; i++) {
+                            stats += std::format(" {}", tox2Read32(base, target + 0x34u + i * 4u));
+                        }
+                        for (std::uint32_t i = 0; i < 2u; i++) {
+                            savedDex[i] = tox2Read32(base, target + kDex[i]);
+                            tox2Write32(base, target + kDex[i], savedDex[i] * 10u);
+                        }
+                        tox2::logInfo("PVP: crit test on, stats{} (DEX taken as the sixth)", stats);
+                    }
+                }
+            }
             // AC limit: in 1v1 both players' max AC (record +0x30) is set to the limit and put back when 1v1 or the
-            // switch ends; the current AC (+0x18) can rise above it through bonuses but not past the bonus cap. The
-            // record is the one the save holds, so saving stays blocked while a max is changed.
+            // switch ends; the current AC (+0x18) can rise above it through bonuses. The record is the one the save
+            // holds, so saving stays blocked while a max is changed.
             {
                 static std::uint32_t acOwner[2] = {};
+                static std::array<std::uint32_t, 2> dodgeAc{};    // AC the last held dodge bonus raised to
+                static std::array<std::uint32_t, 2> dodgeHeld{};  // dodge bonuses held above the ceiling, at most 2
                 static std::uint32_t savedMaxAc[2] = {};
                 const std::uint32_t players[2] = {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()};
                 // A save loaded since then brought its own records: nothing to put back.
@@ -2315,10 +2481,149 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     }
                     if (acOwner[j] == 0u) continue;
                     tox2Write32(base, acOwner[j] + 0x30u, tox2::kPvpMaxAc);
-                    const std::uint32_t cap = tox2::kPvpMaxAc + tox2::kPvpAcBonus;
-                    if (tox2Read32(base, acOwner[j] + 0x18u) > cap) tox2Write32(base, acOwner[j] + 0x18u, cap);
                 }
-                tox2::setMaxAcChanged(acOwner[0] != 0u || acOwner[1] != 0u);
+                // The weapon's AC does not go through +0x30: it lands in the ceiling (+0x6efc), which is the base AC
+                // plus one per held bonus (their count at +0x6f68). The base part is held to the limit, so an 8-AC
+                // weapon fights with 5 like any other; a held perfect-dodge bonus adds its 1.
+                for (std::uint32_t j = 0; j < 2u; j++) {
+                    if (acOwner[j] == 0u) continue;
+                    const std::uint32_t bonuses = tox2Read32(base, acOwner[j] + 0x6f68u);
+                    const std::uint32_t allowed = tox2::kPvpMaxAc + std::min(bonuses, 16u) + dodgeHeld[j];
+                    if (tox2Read32(base, acOwner[j] + 0x6efcu) > allowed)
+                        tox2Write32(base, acOwner[j] + 0x6efcu, allowed);
+                    if (tox2Read32(base, acOwner[j] + 0x18u) > allowed) tox2Write32(base, acOwner[j] + 0x18u, allowed);
+                }
+                const bool limited = acOwner[0] != 0u || acOwner[1] != 0u;
+                tox2::setMaxAcChanged(limited || critTestOwner != 0u);
+                // PvP rules: guarding earns no AC (the game gives a random +1 for it), and critical hits keep adding
+                // bonus AC past the game's 3. The game still allows fewer bonuses than the max AC, so AC tops out at
+                // twice the max.
+                tox2_pvp_guard_ac_off = limited ? 1u : 0u;
+                tox2_pvp_crit_ac_uncapped = limited ? 1u : 0u;
+                // Perfect dodge (Jude's Snap Pivot) earns +1 AC, which the game does not give. The game has no flag
+                // the mod knows for it, so it is seen from positions: the dodge puts the fighter behind the
+                // opponent, turning its angle around the opponent by more than 135 degrees within 0.3 s at fighting
+                // distance, which a normal step does not. The AC stays within the game's ceiling (+0x6efc), since
+                // the game clamps every AC change to it.
+                {
+                    struct Sample {
+                        long long ms = 0;
+                        float angle = 0.0f;
+                        float distance = 0.0f;
+                        float x = 0.0f;  // the fighter's own position, to tell who moved
+                        float z = 0.0f;
+                    };
+                    constexpr std::size_t kSamples = 16;
+                    constexpr long long kWindowMs = 300;
+                    constexpr float kFlip = 2.356f;  // 135 degrees
+                    constexpr float kNear = 250.0f;  // a little over twice the usual fighting distance
+                    static std::array<std::array<Sample, kSamples>, 2> samples{};
+                    static std::array<std::size_t, 2> next{};
+                    static std::array<long long, 2> lastDodge{};
+                    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                 std::chrono::steady_clock::now().time_since_epoch())
+                                                 .count();
+                    for (std::uint32_t j = 0; j < 2u; j++) {
+                        if (acOwner[j] == 0u) {
+                            dodgeAc[j] = dodgeHeld[j] = 0u;
+                            continue;
+                        }
+                        const std::uint32_t self = slotBase + players[j] * kSlotStride;
+                        const std::uint32_t other = slotBase + players[1u - j] * kSlotStride;
+                        const auto read = [&](std::uint32_t addr) {
+                            return std::bit_cast<float>(tox2Read32(base, addr));
+                        };
+                        const float sx = read(self + 0xe8u);
+                        const float sz = read(self + 0xf0u);
+                        const float dx = sx - read(other + 0xe8u);
+                        const float dz = sz - read(other + 0xf0u);
+                        const Sample now_sample{ms, std::atan2(dz, dx), std::hypot(dx, dz), sx, sz};
+                        // A held bonus ends once the AC drops below what it raised: the ceiling goes back down, one
+                        // step per bonus spent.
+                        while (dodgeHeld[j] != 0u && tox2Read32(base, acOwner[j] + 0x18u) < dodgeAc[j]) {
+                            const std::uint32_t ceiling = tox2Read32(base, acOwner[j] + 0x6efcu);
+                            if (ceiling >= dodgeAc[j]) tox2Write32(base, acOwner[j] + 0x6efcu, ceiling - 1u);
+                            dodgeHeld[j]--;
+                            dodgeAc[j]--;
+                        }
+                        auto& ring = samples[j];
+                        const Sample& last = ring[(next[j] + kSamples - 1u) % kSamples];
+                        if (ms - last.ms < 15) continue;
+                        bool flipped = false;
+                        for (const Sample& old : ring) {
+                            if (old.ms == 0 || ms - old.ms > kWindowMs) continue;
+                            if (old.distance > kNear || now_sample.distance > kNear) continue;
+                            // The angle flips for both fighters; only the one that moved this far dodged.
+                            const float moved = std::hypot(sx - old.x, sz - old.z);
+                            if (std::fabs(tox2::wrapAngle(now_sample.angle - old.angle)) > kFlip &&
+                                moved > old.distance) {
+                                flipped = true;
+                            }
+                        }
+                        ring[next[j]] = now_sample;
+                        next[j] = (next[j] + 1u) % kSamples;
+                        if (!flipped || ms - lastDodge[j] < 1000) continue;
+                        lastDodge[j] = ms;
+                        ring = {};
+                        // +1 AC, only while below 7 and at most +2 from dodges at a time. At the ceiling the ceiling
+                        // is raised by 1 as a game bonus would, and lowered again when the AC is spent below it.
+                        constexpr std::uint32_t kDodgeLimit = 7;
+                        constexpr std::uint32_t kDodgeBonuses = 2;
+                        const std::uint32_t ac = tox2Read32(base, acOwner[j] + 0x18u);
+                        const std::uint32_t ceiling = tox2Read32(base, acOwner[j] + 0x6efcu);
+                        std::uint32_t raised = ac;
+                        if (ac < kDodgeLimit && dodgeHeld[j] < kDodgeBonuses) {
+                            raised = ac + 1u;
+                            if (raised > ceiling) {
+                                tox2Write32(base, acOwner[j] + 0x6efcu, raised);
+                                dodgeAc[j] = raised;
+                                dodgeHeld[j]++;
+                            }
+                            tox2Write32(base, acOwner[j] + 0x18u, raised);
+                        }
+                        tox2::logInfo("PVP: perfect dodge by player {}, AC {} -> {} (distance {:.0f})", j + 1, ac,
+                                      raised, now_sample.distance);
+                    }
+                }
+                // AC probe: watched while player 2 is hostile, with or without the AC limit.
+                if (acProbeWanted()) {
+                    static std::uint32_t watched[2] = {};
+                    const bool duel = players[0] < tox2::kPvpPartySlots && players[1] < tox2::kPvpPartySlots &&
+                                      tox2::pvpHostile(players[1]);
+                    const std::uint32_t target[2] = {duel ? statusOf[players[0]] : 0u,
+                                                     duel ? statusOf[players[1]] : 0u};
+                    if (target[0] != watched[0] || target[1] != watched[1]) {
+                        std::array<std::uintptr_t, 4> host{};
+                        for (std::uint32_t j = 0; j < 4u; j++) {
+                            const std::uint32_t status = target[j % 2u];
+                            const std::uint32_t offset = j < 2u ? 0x18u : 0x6efcu;
+                            watched[j % 2u] = status;
+                            if (status != 0u) {
+                                host[j] = reinterpret_cast<std::uintptr_t>(base) + status + offset;
+                                g_ac_last[j].store(tox2Read32(base, status + offset));
+                            }
+                            g_ac_watch[j].store(host[j]);
+                        }
+                        g_ac_base.store(base);
+                        armAcWatch(host);
+                        tox2::logInfo("AC PROBE: watching player 1 0x{:08x}, player 2 0x{:08x}", target[0] + 0x18u,
+                                      target[1] + 0x18u);
+                    }
+                    static std::uint32_t logged = 0;
+                    const std::uint32_t next = g_ac_rise_next.load();
+                    if (next - logged > kAcRises) logged = next - kAcRises;
+                    for (; logged != next; logged++) {
+                        const AcRise& rise = g_ac_rises[logged % kAcRises];
+                        if (rise.seq.load() != logged + 1u) break;
+                        std::string trace;
+                        for (const std::uint32_t entry : rise.trace) trace += std::format(" {:08x}", entry);
+                        std::string callers;
+                        for (const std::uint32_t entry : rise.callers) callers += std::format(" {:08x}", entry);
+                        tox2::logInfo("AC PROBE: player {} {} {} -> {} cap {} lr {:08x} callers{} trace{}", rise.player,
+                                      rise.ceiling ? "CEILING" : "AC", rise.before, rise.after,
+                                      tox2Read32(base, watched[rise.player - 1u] + 0x6efcu), rise.lr, callers, trace);
+                    }
+                }
             }
             // Snapshot for the overlay.
             std::vector<tox2::PvpActorInfo> snapshot;
