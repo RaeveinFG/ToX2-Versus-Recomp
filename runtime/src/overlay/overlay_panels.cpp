@@ -494,8 +494,6 @@ void drawPartyList() {
         ImGui::SameLine();
         ImGui::TextDisabled("%d raised to %d: win one battle", levelled_count, levelled_to);
     }
-    bool crit_test = pvpCritTest();
-    if (ImGui::Checkbox("Crit test: P1 DEX x10 (research)", &crit_test)) setPvpCritTest(crit_test);
     if (savingBlocked()) {
         ImGui::SameLine();
         ImGui::TextDisabled("saving blocked until you load a save");

@@ -667,7 +667,6 @@ inline std::atomic<bool> g_pvp_hp_refill{false};
 inline std::atomic<std::uint32_t> g_pvp_damage_percent{100};
 inline std::atomic<bool> g_pvp_infinite_tp{false};
 inline std::atomic<bool> g_pvp_even_stats{false};
-inline std::atomic<bool> g_pvp_crit_test{false};
 inline std::atomic<bool> g_pvp_ac_limit{true};  // on by default; it only acts during 1v1
 inline std::atomic<bool> g_pvp_rounds{false};
 inline std::atomic<bool> g_pvp_round_reset{false};
@@ -777,9 +776,6 @@ inline void setPvpBackOff(bool on) { detail::g_pvp_back_off.store(on); }
 // Even stats: player 2's stats are set to player 1's while on.
 inline bool pvpEvenStats() { return detail::g_pvp_even_stats.load(); }
 inline void setPvpEvenStats(bool on) { detail::g_pvp_even_stats.store(on); }
-// Crit test (research): player 1's DEX times 10 while on, so critical hits come often.
-inline bool pvpCritTest() { return detail::g_pvp_crit_test.load(); }
-inline void setPvpCritTest(bool on) { detail::g_pvp_crit_test.store(on); }
 // AC limit: in 1v1 both players' max AC is kPvpMaxAc, guarding earns no AC and critical hits stack past the game's 3.
 inline constexpr std::uint32_t kPvpMaxAc = 5;
 inline bool pvpAcLimit() { return detail::g_pvp_ac_limit.load(); }

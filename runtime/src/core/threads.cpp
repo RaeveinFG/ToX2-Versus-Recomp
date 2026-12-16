@@ -2428,34 +2428,6 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     tox2::logInfo("PVP: even stats off");
                 }
             }
-            // Crit test (research): player 1's DEX, the stat that decides critical hits, times 10 in both stat copies
-            // (+0x48 and +0xc0, the sixth stat), put back when switched off or player 1 changes. Saving stays
-            // blocked meanwhile, through the same guard as the AC limit.
-            static std::uint32_t critTestOwner = 0;
-            {
-                static std::array<std::uint32_t, 2> savedDex{};
-                constexpr std::array<std::uint32_t, 2> kDex = {0x48u, 0xc0u};
-                const std::uint32_t p1 = tox2::pvpPlayer1Slot();
-                const std::uint32_t target = tox2::pvpCritTest() && p1 < tox2::kPvpPartySlots ? statusOf[p1] : 0u;
-                if (critTestOwner != target) {
-                    if (critTestOwner != 0u) {
-                        for (std::uint32_t i = 0; i < 2u; i++) tox2Write32(base, critTestOwner + kDex[i], savedDex[i]);
-                        tox2::logInfo("PVP: crit test off, DEX back to {}", savedDex[0]);
-                    }
-                    critTestOwner = target;
-                    if (target != 0u) {
-                        std::string stats;
-                        for (std::uint32_t i = 0; i < 6u; i++) {
-                            stats += std::format(" {}", tox2Read32(base, target + 0x34u + i * 4u));
-                        }
-                        for (std::uint32_t i = 0; i < 2u; i++) {
-                            savedDex[i] = tox2Read32(base, target + kDex[i]);
-                            tox2Write32(base, target + kDex[i], savedDex[i] * 10u);
-                        }
-                        tox2::logInfo("PVP: crit test on, stats{} (DEX taken as the sixth)", stats);
-                    }
-                }
-            }
             // AC limit: in 1v1 both players' max AC (record +0x30) is set to the limit and put back when 1v1 or the
             // switch ends; the current AC (+0x18) can rise above it through bonuses. The record is the one the save
             // holds, so saving stays blocked while a max is changed.
@@ -2494,7 +2466,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     if (tox2Read32(base, acOwner[j] + 0x18u) > allowed) tox2Write32(base, acOwner[j] + 0x18u, allowed);
                 }
                 const bool limited = acOwner[0] != 0u || acOwner[1] != 0u;
-                tox2::setMaxAcChanged(limited || critTestOwner != 0u);
+                tox2::setMaxAcChanged(limited);
                 // PvP rules: guarding earns no AC (the game gives a random +1 for it), and critical hits keep adding
                 // bonus AC past the game's 3. The game still allows fewer bonuses than the max AC, so AC tops out at
                 // twice the max.
