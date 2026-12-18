@@ -473,6 +473,26 @@ bool drawPartyPickers(bool allow_twice) {
 
 }  // namespace
 
+namespace {
+
+// Read on each confirm, so a file edited while the game runs is used at the next pick.
+LevelTable loadLocalVsLevels() {
+    std::FILE* file = std::fopen(kLocalVsLevelsFile, "rb");
+    if (file == nullptr) {
+        logInfo("LOCALVS: {} not found, levels fall back to EXP", kLocalVsLevelsFile);
+        return {};
+    }
+    std::string text;
+    char buffer[4096];
+    for (std::size_t got = 0; (got = std::fread(buffer, 1, sizeof buffer, file)) > 0;) text.append(buffer, got);
+    std::fclose(file);
+    LevelTable table = LevelTable::parse(text);
+    logInfo("LOCALVS: {} entries in {}, {} lines skipped", table.size(), kLocalVsLevelsFile, table.skipped());
+    return table;
+}
+
+}  // namespace
+
 std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
     const std::optional<std::vector<std::uint32_t>> found = readPartyList();
     if (!found) return "Load a save first: the party list is not there yet.";
@@ -488,9 +508,16 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
             return "The party list could not be written.";
         }
     }
+    const LevelTable levels = loadLocalVsLevels();
     for (int player = 0; player < 2; ++player) {
         const PlayerPick& pick = model.pick(player);
-        // Only raises EXP; the game's own level-up sets the stats after the next battle.
+        if (const std::optional<LevelFields> fields = levels.find(pick.character, pick.level())) {
+            // Level, HP/TP, EXP and stats as the game set them at that level: right at once, and also lower than
+            // the save's own level.
+            if (!writeCharacterFields(pick.character, *fields)) return "The character record could not be written.";
+            continue;
+        }
+        // No captured values: only raise EXP; the game's own level-up sets the stats after the next battle.
         if (const std::optional<std::uint32_t> exp = pvpLevelExp(pick.character, pick.level())) {
             setCharacterExp(pick.character, *exp);
         }

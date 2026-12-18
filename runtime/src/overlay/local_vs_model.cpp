@@ -131,4 +131,92 @@ std::vector<SelectAction> SelectInput::update(const SelectSample& sample, Clock:
     return actions;
 }
 
+namespace {
+
+// Parses a hex number without prefix or sign; false on anything else, including overflow past 32 bits.
+bool parseHex(std::string_view text, std::uint32_t& out) {
+    if (text.empty() || text.size() > 8) return false;
+    std::uint32_t value = 0;
+    for (const char c : text) {
+        int digit = 0;
+        if (c >= '0' && c <= '9') {
+            digit = c - '0';
+        } else if (c >= 'a' && c <= 'f') {
+            digit = c - 'a' + 10;
+        } else if (c >= 'A' && c <= 'F') {
+            digit = c - 'A' + 10;
+        } else {
+            return false;
+        }
+        value = value * 16u + static_cast<std::uint32_t>(digit);
+    }
+    out = value;
+    return true;
+}
+
+bool parseDecimal(std::string_view text, std::uint32_t& out) {
+    if (text.empty() || text.size() > 9) return false;
+    std::uint32_t value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return false;
+        value = value * 10u + static_cast<std::uint32_t>(c - '0');
+    }
+    out = value;
+    return true;
+}
+
+std::vector<std::string_view> splitWords(std::string_view line) {
+    std::vector<std::string_view> words;
+    std::size_t at = 0;
+    while (at < line.size()) {
+        while (at < line.size() && (line[at] == ' ' || line[at] == '\t' || line[at] == '\r')) ++at;
+        std::size_t end = at;
+        while (end < line.size() && line[end] != ' ' && line[end] != '\t' && line[end] != '\r') ++end;
+        if (end > at) words.push_back(line.substr(at, end - at));
+        at = end;
+    }
+    return words;
+}
+
+}  // namespace
+
+LevelTable LevelTable::parse(std::string_view text) {
+    LevelTable table;
+    while (!text.empty()) {
+        const std::size_t newline = text.find('\n');
+        std::string_view line = text.substr(0, newline);
+        text = newline == std::string_view::npos ? std::string_view{} : text.substr(newline + 1);
+        if (const std::size_t hash = line.find('#'); hash != std::string_view::npos) line = line.substr(0, hash);
+        const std::vector<std::string_view> words = splitWords(line);
+        if (words.empty()) continue;
+        std::uint32_t character = 0;
+        std::uint32_t level = 0;
+        bool ok = words.size() >= 3 && parseDecimal(words[0], character) && parseDecimal(words[1], level) &&
+                  character >= kFirstCharacter && character <= kLastCharacter && level >= 1u && level <= 200u;
+        LevelFields fields;
+        for (std::size_t i = 2; ok && i < words.size(); ++i) {
+            const std::size_t equals = words[i].find('=');
+            std::uint32_t offset = 0;
+            std::uint32_t value = 0;
+            ok = equals != std::string_view::npos && parseHex(words[i].substr(0, equals), offset) &&
+                 parseHex(words[i].substr(equals + 1), value) && offset % 4u == 0u;
+            if (ok) fields.emplace_back(offset, value);
+        }
+        if (!ok) {
+            ++table.skipped_;
+            continue;
+        }
+        table.entries_.push_back(Entry{character, static_cast<int>(level), std::move(fields)});
+    }
+    return table;
+}
+
+std::optional<LevelFields> LevelTable::find(std::uint32_t character, int level) const {
+    // A later line for the same character and level replaces an earlier one.
+    for (auto it = entries_.rbegin(); it != entries_.rend(); ++it) {
+        if (it->character == character && it->level == level) return it->fields;
+    }
+    return std::nullopt;
+}
+
 }  // namespace tox2

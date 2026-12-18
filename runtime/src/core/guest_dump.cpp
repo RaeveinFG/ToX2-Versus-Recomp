@@ -558,6 +558,20 @@ bool setCharacterLevelField(std::uint32_t character, std::uint32_t level) {
     return true;
 }
 
+bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields) {
+    std::uint8_t* record = recordPointer(character);
+    if (record == nullptr) return false;
+    const GuestMemory& memory = process().memory;
+    const std::uint32_t at = kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride;
+    for (const auto& [offset, value] : fields) {
+        if (offset > kCharacterRecordBytes - 4u || !memory.isCommitted(at + offset, 4u)) return false;
+    }
+    for (const auto& [offset, value] : fields) writeGuestWord(record + offset, value);
+    g_records_touched = true;
+    logInfo("CHARACTERS: {} record fields written ({})", character, fields.size());
+    return true;
+}
+
 bool setCharacterExp(std::uint32_t character, std::uint32_t exp) {
     std::uint8_t* record = recordPointer(character);
     if (record == nullptr) return false;

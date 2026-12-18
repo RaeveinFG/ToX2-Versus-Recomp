@@ -1,7 +1,9 @@
 // Self-checking tests for the Local VS character select logic (overlay/local_vs_model.h). No game, pad or ImGui.
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "overlay/local_vs_model.h"
@@ -21,6 +23,7 @@ int g_failed = 0;
         }                                                                 \
     } while (false)
 
+using tox2::LevelTable;
 using tox2::LocalVsModel;
 using tox2::SelectAction;
 using tox2::SelectRow;
@@ -137,6 +140,29 @@ void inputActsOncePerPressAndRepeats() {
     CHECK(actions.size() == 1);
 }
 
+void levelTableParses() {
+    const LevelTable table = LevelTable::parse(
+            "# comment line\n"
+            "9 30 c=1e 24=6ee\r\n"
+            "1 50 c=32  # trailing comment\n"
+            "\n"
+            "10 30 c=1e\n"      // character out of range
+            "9 30 c=1e 25=1\n"  // offset not a multiple of 4
+            "9 x c=1\n"         // level not a number
+            "9 50 c=zz\n"       // value not hex
+            "1 50 c=33\n");     // replaces the earlier Jude 50 line
+    CHECK(table.size() == 3);
+    CHECK(table.skipped() == 4);
+    const auto ludger = table.find(9, 30);
+    const bool ludger_ok = ludger && ludger->size() == 2 && (*ludger)[0].first == 0x0cu &&
+                           (*ludger)[0].second == 0x1eu && (*ludger)[1].first == 0x24u && (*ludger)[1].second == 0x6eeu;
+    CHECK(ludger_ok);
+    const auto jude = table.find(1, 50);
+    CHECK(jude && jude->size() == 1 && (*jude)[0].second == 0x33);
+    CHECK(!table.find(9, 100));
+    CHECK(LevelTable::parse("").size() == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -148,6 +174,7 @@ int main() {
     bothReadyConfirms();
     backFromTopRowCancels();
     inputActsOncePerPressAndRepeats();
+    levelTableParses();
     std::printf("local vs tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

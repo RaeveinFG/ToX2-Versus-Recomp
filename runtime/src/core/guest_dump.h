@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tox2 {
@@ -100,6 +102,10 @@ bool setCharacterLevelField(std::uint32_t character, std::uint32_t level);
 bool setCharacterExp(std::uint32_t character, std::uint32_t exp);
 // Total EXP at which `character` reaches `level`; known for the PvP levels 30, 50 and 100.
 std::optional<std::uint32_t> pvpLevelExp(std::uint32_t character, std::uint32_t level);
+// Writes big-endian words into `character`'s record at the given offsets (each below kCharacterRecordBytes - 4),
+// for the Local VS level table: level, HP/TP, EXP and stats captured from a real level-up. Blocks saving until a
+// save is loaded, like the other record changes. False when the record is not there or an offset is out of range.
+bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields);
 // Raises the EXP of every character on the party list below `level` to that level's start, so the game's own level-up
 // gives them the real stats after the next battle. Characters at or above it are left alone. Returns how many were
 // raised.

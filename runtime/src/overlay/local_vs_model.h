@@ -7,6 +7,10 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstddef>
+#include <optional>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tox2 {
@@ -89,6 +93,34 @@ private:
         Clock::time_point next_repeat = Clock::time_point::max();
     };
     std::array<Key, 6> keys_{};  // in SelectAction order
+};
+
+// The level table's file name, looked up in the working directory like pvp-pad-sites.txt.
+inline constexpr const char* kLocalVsLevelsFile = "localvs-levels.txt";
+
+// Record words to write for one character at one level: (offset in the character record, value).
+using LevelFields = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+
+// The Local VS level table, read from localvs-levels.txt next to the game. The values are captured from real
+// level-ups in the game, so they are kept out of the source. One line per character and level:
+//   <character id> <level> <offset>=<value> ...   (offset and value in hex, '#' starts a comment)
+class LevelTable {
+public:
+    // Malformed lines are skipped and counted in skipped().
+    static LevelTable parse(std::string_view text);
+
+    std::optional<LevelFields> find(std::uint32_t character, int level) const;
+    std::size_t size() const { return entries_.size(); }
+    int skipped() const { return skipped_; }
+
+private:
+    struct Entry {
+        std::uint32_t character;
+        int level;
+        LevelFields fields;
+    };
+    std::vector<Entry> entries_;
+    int skipped_ = 0;
 };
 
 }  // namespace tox2
