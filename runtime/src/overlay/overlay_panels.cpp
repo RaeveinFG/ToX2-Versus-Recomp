@@ -493,6 +493,24 @@ LevelTable loadLocalVsLevels() {
 
 }  // namespace
 
+WeaponCatalog loadLocalVsWeapons() {
+    std::FILE* file = std::fopen(kLocalVsWeaponsFile, "rb");
+    if (file == nullptr) {
+        logInfo("LOCALVS: {} not found, no weapon row", kLocalVsWeaponsFile);
+        return {};
+    }
+    std::string text;
+    char buffer[4096];
+    for (std::size_t got = 0; (got = std::fread(buffer, 1, sizeof buffer, file)) > 0;) text.append(buffer, got);
+    std::fclose(file);
+    int skipped = 0;
+    WeaponCatalog catalog = parseWeaponTable(text, &skipped);
+    std::size_t total = 0;
+    for (const WeaponChoices& choices : catalog) total += choices.options.size();
+    logInfo("LOCALVS: {} weapons in {}, {} lines skipped", total, kLocalVsWeaponsFile, skipped);
+    return catalog;
+}
+
 void enforceLocalVsLocks() {
     if (!ludgerL1Lock()) return;
     // Any L1 word that is not 0 is an arte a player assigned after the pick: empty them all again.
@@ -548,10 +566,19 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
     setLudgerL1Lock(balanced(0) || balanced(1));
     if (!allGearGiven()) giveAllGear();
     for (int player = 0; player < 2; ++player) {
+        // The game works the weapon's values out from the slot every frame; All Gear keeps the bag stocked.
+        const WeaponOption* weapon = model.weapon(player);
+        if (weapon == nullptr) continue;
+        const LevelFields slot = {{kWeaponSlotOffset, kWeaponItemBase | weapon->number}};
+        if (!writeCharacterFields(model.pick(player).character, slot)) return "The weapon could not be equipped.";
+    }
+    for (int player = 0; player < 2; ++player) {
         const PlayerPick& pick = model.pick(player);
-        const std::string version =
-                pick.character == kLudger ? std::format(", {}", ludgerModeName(pick.ludger_mode)) : "";
-        logInfo("LOCALVS: P{} {} level {}{}", player + 1, characterName(pick.character), pick.level(), version);
+        std::string extra = pick.character == kLudger ? std::format(", {}", ludgerModeName(pick.ludger_mode)) : "";
+        if (const WeaponOption* weapon = model.weapon(player)) {
+            extra += std::format(", weapon {:#x} {}", weapon->number, weapon->name);
+        }
+        logInfo("LOCALVS: P{} {} level {}{}", player + 1, characterName(pick.character), pick.level(), extra);
     }
     return std::nullopt;
 }

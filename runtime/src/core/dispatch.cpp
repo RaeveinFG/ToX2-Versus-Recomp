@@ -242,6 +242,25 @@ static void traceNative(const Tox2PpuContext* ctx) {
                   static_cast<std::uint32_t>(ctx->gpr[5]));
 }
 
+// TOX2_TRACE_EQUIP=1: logs each entry of the record's weapon-derived writers with r3..r6, the caller and the last
+// function entries, to find the game's own equip path. A diagnostic; off by default.
+void tox2EquipTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)base;
+    static const bool enabled = [] {
+        const char* value = std::getenv("TOX2_TRACE_EQUIP");  // NOLINT(concurrency-mt-unsafe): read once
+        return value != nullptr && value[0] == '1';
+    }();
+    if (!enabled) return;
+    std::string recent;
+    for (std::uint32_t i = 2; i <= 9; ++i) {
+        recent += std::format(" {:08x}", ctx->trace[(ctx->trace_pos - i) & (kTox2TraceSize - 1)]);
+    }
+    tox2::logInfo("EQUIP fn_{:08x} lr {:#x} r3={:#x} r4={:#x} r5={:#x} r6={:#x} recent{}", addr,
+                  static_cast<std::uint32_t>(ctx->lr), static_cast<std::uint32_t>(ctx->gpr[3]),
+                  static_cast<std::uint32_t>(ctx->gpr[4]), static_cast<std::uint32_t>(ctx->gpr[5]),
+                  static_cast<std::uint32_t>(ctx->gpr[6]), recent);
+}
+
 // The musttail keeps dynamic transfers from adding a host frame per hop.
 void tox2Dispatch(Tox2PpuContext* __restrict ctx, uint8_t* __restrict base) {
     if (ctx->jump_site == 0x003f4370u) {

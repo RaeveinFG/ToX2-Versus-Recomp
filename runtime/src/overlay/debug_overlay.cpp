@@ -401,6 +401,7 @@ void DebugOverlay::updateLocalVs() {
             closeLocalVs();
         } else if (versusMode()) {
             local_vs_.emplace();
+            local_vs_->setWeapons(loadLocalVsWeapons());
             local_vs_inputs_ = {};  // buttons still down from the game act only after a new press
             local_vs_status_.clear();
             local_vs_open_.store(true, std::memory_order_relaxed);

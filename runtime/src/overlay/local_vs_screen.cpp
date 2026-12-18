@@ -85,15 +85,17 @@ float rowHeight() { return kRowSize * 1.25f + 2.0f * kRowPadY; }
 float noteHeight() { return 2.0f * kNoteSize * kNoteLine + 12.0f; }
 
 // A half's height in layout pixels: Ludger has the Version row and its two explanation lines.
-float cardHeight(const PlayerPick& pick) {
+float cardHeight(const PlayerPick& pick, const WeaponOption* weapon) {
     const bool ludger = pick.character == kLudger;
-    return kCardPadTop + kTagSize * 1.2f + kTagGap + rowHeight() * (ludger ? 4.0f : 3.0f) +
-           (ludger ? noteHeight() : 0.0f) + kCardPadBottom;
+    // Character, Level, Ready, plus Ludger's version or the weapon.
+    const float rows = 3.0f + (ludger || weapon != nullptr ? 1.0f : 0.0f);
+    return kCardPadTop + kTagSize * 1.2f + kTagGap + rowHeight() * rows + (ludger ? noteHeight() : 0.0f) +
+           kCardPadBottom;
 }
 
 // One player's card: the rows, the cursor and the Ready state.
-void drawCard(const Painter& p, const PlayerPick& pick, int player, ImVec2 from, float width, float height,
-              const std::string& cancel_hint) {
+void drawCard(const Painter& p, const PlayerPick& pick, const WeaponOption* weapon, int player, ImVec2 from,
+              float width, float height, const std::string& cancel_hint) {
     ImDrawList* draw = p.draw();
     const ImU32 color = kPlayerColor[player];
     const ImVec2 to(from.x + width, from.y + p.px(height));
@@ -109,6 +111,7 @@ void drawCard(const Painter& p, const PlayerPick& pick, int player, ImVec2 from,
     rows.push_back({SelectRow::Character, "Character", characterName(pick.character)});
     rows.push_back({SelectRow::Level, "Level", std::format("{}", pick.level())});
     if (pick.character == kLudger) rows.push_back({SelectRow::Variant, "Version", ludgerModeName(pick.ludger_mode)});
+    if (weapon != nullptr) rows.push_back({SelectRow::Weapon, "Weapon", weapon->name});
     rows.push_back({SelectRow::Ready, pick.ready ? "READY" : "Ready", pick.ready ? cancel_hint : ""});
 
     const float left = from.x + p.px(kCardPadSide);
@@ -167,7 +170,7 @@ void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std
     const Painter p(ImGui::GetWindowDrawList(), fonts, scale);
     ImDrawList* draw = p.draw();
 
-    const float card = std::max(cardHeight(model.pick(0)), cardHeight(model.pick(1)));
+    const float card = std::max(cardHeight(model.pick(0), model.weapon(0)), cardHeight(model.pick(1), model.weapon(1)));
     const float height = kPadTop + kTitleSize * 1.15f + kSubGap + kSubSize * 1.25f + kColumnsGap + card + kFootGap +
                          kTestSize * 1.3f + 12.0f + 2.0f * kControlsSize * kControlsLine + kPadBottom;
     const ImVec2 from(viewport->Pos.x + (viewport->Size.x - p.px(kPanelWidth)) * 0.5f,
@@ -216,8 +219,8 @@ void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std
 
     const float gap = p.px(kColumnGap);
     const float card_width = (right - left - gap) * 0.5f;
-    drawCard(p, model.pick(0), 0, ImVec2(left, y), card_width, card, cancel_hint);
-    drawCard(p, model.pick(1), 1, ImVec2(left + card_width + gap, y), card_width, card, cancel_hint);
+    drawCard(p, model.pick(0), model.weapon(0), 0, ImVec2(left, y), card_width, card, cancel_hint);
+    drawCard(p, model.pick(1), model.weapon(1), 1, ImVec2(left + card_width + gap, y), card_width, card, cancel_hint);
     y += p.px(card + kFootGap);
 
     const int seconds = model.secondsLeft(LocalVsModel::Clock::now());
@@ -234,7 +237,7 @@ void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std
                })) {
         headline = "Ludger Unleashed is a test: if players can beat him, Ludger stays without limits.";
     } else {
-        headline = "Gear and artes: set them in the game's own menus afterwards (All Gear is on).";
+        headline = "Armour and artes: set them in the game's own menus afterwards (All Gear is on).";
         headline_color = kSub;
     }
     y = p.centred(kTestSize, left, right, y, headline_color, headline.c_str(), true, 1.3f);

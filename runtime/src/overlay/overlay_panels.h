@@ -26,6 +26,8 @@ void togglePvpMatch();
 // Keeps the Local VS rules in force after the pick: empties L1 artes added to Balanced Ludger. Cheap when no
 // rule is on; call it regularly (the overlay does every few frames).
 void enforceLocalVsLocks();
+// The weapons for the Local VS weapon row, read from localvs-weapons.txt next to the game; empty (no row) without it.
+WeaponCatalog loadLocalVsWeapons();
 std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model);
 // True once after a 1v1 started, so the overlay can open the HUD with it.
 bool takePvpHudWanted();

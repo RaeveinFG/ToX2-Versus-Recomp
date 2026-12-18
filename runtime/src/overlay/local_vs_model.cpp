@@ -1,5 +1,9 @@
 #include "overlay/local_vs_model.h"
 
+#include <charconv>
+#include <system_error>
+#include <utility>
+
 namespace tox2 {
 
 const char* characterName(std::uint32_t character) {
@@ -29,8 +33,27 @@ LocalVsModel::LocalVsModel() {
     picks_[1].character = kFirstCharacter;
 }
 
+void LocalVsModel::setWeapons(WeaponCatalog catalog) {
+    weapons_ = std::move(catalog);
+    for (PlayerPick& pick : picks_) resetWeapon(pick);
+}
+
+void LocalVsModel::resetWeapon(PlayerPick& pick) const {
+    const WeaponChoices& choices = weapons_[pick.character];
+    pick.weapon_index = choices.default_index < choices.options.size() ? choices.default_index : 0;
+}
+
+const WeaponOption* LocalVsModel::weapon(int player) const {
+    const PlayerPick& p = pick(player);
+    if (p.character == kLudger) return nullptr;
+    const WeaponChoices& choices = weapons_[p.character];
+    return p.weapon_index < choices.options.size() ? &choices.options[p.weapon_index] : nullptr;
+}
+
 bool LocalVsModel::rowShown(const PlayerPick& pick, SelectRow row) const {
-    return row != SelectRow::Variant || pick.character == kLudger;
+    if (row == SelectRow::Variant) return pick.character == kLudger;
+    if (row == SelectRow::Weapon) return pick.character != kLudger && !weapons_[pick.character].options.empty();
+    return true;
 }
 
 void LocalVsModel::moveRow(PlayerPick& pick, int step) {
@@ -55,6 +78,7 @@ void LocalVsModel::change(int player, int step) {
                 index = (index + step + kCount) % kCount;
             } while (static_cast<std::uint32_t>(index) + kFirstCharacter == taken);
             pick.character = static_cast<std::uint32_t>(index) + kFirstCharacter;
+            resetWeapon(pick);
             break;
         }
         case SelectRow::Level: {
@@ -65,6 +89,12 @@ void LocalVsModel::change(int player, int step) {
         case SelectRow::Variant: {
             const auto count = static_cast<int>(kLudgerModeCount);
             pick.ludger_mode = static_cast<LudgerMode>((static_cast<int>(pick.ludger_mode) + step + count) % count);
+            break;
+        }
+        case SelectRow::Weapon: {
+            const auto count = static_cast<int>(weapons_[pick.character].options.size());
+            if (count == 0) break;
+            pick.weapon_index = static_cast<std::size_t>((static_cast<int>(pick.weapon_index) + step + count) % count);
             break;
         }
         case SelectRow::Ready: break;
@@ -100,7 +130,7 @@ void LocalVsModel::apply(int player, SelectAction action) {
             }
             break;
     }
-    // Leaving Ludger hides the weapon row; a cursor still on it moves down to Ready.
+    // A row that a character change hid (Ludger's version, the weapon) sends a cursor still on it down to Ready.
     if (!rowShown(pick, pick.row)) pick.row = SelectRow::Ready;
 }
 
@@ -274,6 +304,51 @@ std::optional<VersusEntryChoice> VersusEntryMenu::apply(SelectAction action) {
         default: break;
     }
     return std::nullopt;
+}
+
+WeaponCatalog parseWeaponTable(std::string_view text, int* skipped) {
+    WeaponCatalog catalog{};
+    int bad = 0;
+    while (!text.empty()) {
+        const std::size_t end = text.find('\n');
+        std::string_view line = text.substr(0, end);
+        text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
+        if (const std::size_t hash = line.find('#'); hash != std::string_view::npos) line = line.substr(0, hash);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+        while (!line.empty() && line.front() == ' ') line.remove_prefix(1);
+        if (line.empty()) continue;
+        // Three words, then the name (which may hold spaces).
+        std::array<std::string_view, 3> words{};
+        bool ok = true;
+        for (std::string_view& word : words) {
+            const std::size_t space = line.find(' ');
+            if (space == std::string_view::npos) {
+                ok = false;
+                break;
+            }
+            word = line.substr(0, space);
+            line = line.substr(space + 1);
+        }
+        std::uint32_t number = 0;
+        std::uint32_t character = 0;
+        const auto parse = [](std::string_view word, int radix, std::uint32_t& value) {
+            const char* last = word.data() + word.size();
+            const auto result = std::from_chars(word.data(), last, value, radix);
+            return result.ec == std::errc{} && result.ptr == last;
+        };
+        ok = ok && parse(words[0], 16, number) && parse(words[1], 10, character) &&
+             (words[2] == "0" || words[2] == "1") && !line.empty() && character >= kFirstCharacter &&
+             character <= kLastCharacter;
+        if (!ok) {
+            ++bad;
+            continue;
+        }
+        WeaponChoices& choices = catalog[character];
+        if (words[2] == "1") choices.default_index = choices.options.size();
+        choices.options.push_back({number, std::string(line)});
+    }
+    if (skipped != nullptr) *skipped = bad;
+    return catalog;
 }
 
 }  // namespace tox2

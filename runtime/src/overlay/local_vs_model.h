@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -36,13 +37,29 @@ std::array<const char*, 2> ludgerModeDescription(LudgerMode mode);
 
 enum class SelectAction : std::uint8_t { Up, Down, Left, Right, Accept, Back };
 
-// The rows of one player's half, top to bottom. Variant (which Ludger) shows only for Ludger.
-enum class SelectRow : std::uint8_t { Character, Level, Variant, Ready };
+// The rows of one player's half, top to bottom. Variant (which Ludger) shows only for Ludger, Weapon for everyone
+// else (Ludger fights with his three weapons).
+enum class SelectRow : std::uint8_t { Character, Level, Variant, Weapon, Ready };
+
+// One weapon a character can be given: its item number (the low bits of the item id 0x01xxxxxx) and its name.
+struct WeaponOption {
+    std::uint32_t number = 0;
+    std::string name;
+};
+
+// The weapons each character may pick, indexed by character id, and the one each starts on. The overlay fills it
+// from the game (the save's owned weapons, the weapon table file) when the screen opens.
+struct WeaponChoices {
+    std::vector<WeaponOption> options;
+    std::size_t default_index = 0;
+};
+using WeaponCatalog = std::array<WeaponChoices, kLastCharacter + 1>;
 
 struct PlayerPick {
     std::uint32_t character = kFirstCharacter;
     std::size_t level_index = 0;  // into kLocalVsLevels
     LudgerMode ludger_mode = LudgerMode::Balanced;
+    std::size_t weapon_index = 0;  // into the character's WeaponChoices::options
     SelectRow row = SelectRow::Character;
     bool ready = false;
 
@@ -58,6 +75,11 @@ public:
 
     // P1 starts on Ludger and P2 on Jude, so the two never start on the same character.
     LocalVsModel();
+
+    // Sets the weapons to choose from and puts both players on their character's default weapon.
+    void setWeapons(WeaponCatalog catalog);
+    // The weapon `player` has picked, or nothing (Ludger, or no weapon known for the character).
+    const WeaponOption* weapon(int player) const;
 
     // Applies one action of `player` (0 or 1). Ignored once the select has started or is cancelled.
     void apply(int player, SelectAction action);
@@ -80,8 +102,10 @@ private:
     bool rowShown(const PlayerPick& pick, SelectRow row) const;
     void moveRow(PlayerPick& pick, int step);
     void change(int player, int step);
+    void resetWeapon(PlayerPick& pick) const;
 
     std::array<PlayerPick, 2> picks_{};
+    WeaponCatalog weapons_{};
     bool cancelled_ = false;
     bool started_ = false;
     std::optional<Clock::time_point> both_ready_since_;
@@ -155,6 +179,20 @@ private:
     std::vector<Entry> entries_;
     int skipped_ = 0;
 };
+
+// The weapon table's file name, next to the game like the level table. tools/localvs/make_weapon_table.py makes it
+// from the player's own game files, because the weapon names are game text.
+inline constexpr const char* kLocalVsWeaponsFile = "localvs-weapons.txt";
+// A character's weapon in the record: the item id 0x01000000 | item number at +0xf0. The game works out the
+// weapon's values from it every frame, so writing it equips the weapon.
+inline constexpr std::uint32_t kWeaponSlotOffset = 0xf0;
+inline constexpr std::uint32_t kWeaponItemBase = 0x01000000;
+
+// The Local VS weapon table, read from localvs-weapons.txt. One line per weapon, in the game's own order:
+//   <item number, hex> <character id> <starting weapon: 1/0> <name ...>   ('#' starts a comment)
+// catalog() lists each character's weapons and defaults to the starting weapon (the first one if none is marked).
+// Malformed lines are skipped and counted in skipped().
+WeaponCatalog parseWeaponTable(std::string_view text, int* skipped = nullptr);
 
 // Ludger's arte sets in his character record: one stored set per weapon, kLudgerArteSetStride apart, each a header
 // word then the slot words: 4 for the arte button's directions, 4 for the same with L1 held, then 8 right stick

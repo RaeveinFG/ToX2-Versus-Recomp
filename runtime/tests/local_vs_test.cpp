@@ -233,6 +233,50 @@ void versusEntryChoices() {
     CHECK(!menu.apply(tox2::SelectAction::Left));
 }
 
+void weaponTableParses() {
+    int skipped = -1;
+    const tox2::WeaponCatalog catalog = tox2::parseWeaponTable(
+            "# comment\n1 1 1 Iron Gauntlets\n3 1 0 Fist Guard\r\n18 2 0 Rapier\n139 2 1 Destiny Bringer\n"
+            "zz 1 0 Bad\n5 12 0 Bad\n7 1 2 Bad\n8 1 0\n",
+            &skipped);
+    CHECK(skipped == 4);
+    CHECK(catalog[1].options.size() == 2 && catalog[1].default_index == 0);
+    CHECK(catalog[1].options[1].number == 3 && catalog[1].options[1].name == "Fist Guard");
+    CHECK(catalog[2].options.size() == 2 && catalog[2].default_index == 1);
+    CHECK(catalog[2].options[1].number == 0x139 && catalog[2].options[1].name == "Destiny Bringer");
+    CHECK(catalog[9].options.empty());
+}
+
+void weaponRowFollowsTheCharacter() {
+    tox2::WeaponCatalog catalog{};
+    catalog[1].options = {{1, "Iron Gauntlets"}, {3, "Fist Guard"}};
+    catalog[2].options = {{0x18, "Rapier"}, {0x19, "Saber"}, {0x1a, "Broad"}};
+    catalog[2].default_index = 1;
+    LocalVsModel model;
+    model.setWeapons(catalog);
+    CHECK(model.weapon(0) == nullptr);  // P1 starts on Ludger: no weapon row
+    CHECK(model.weapon(1) != nullptr && model.weapon(1)->number == 1);
+    // P2: Down, Down reaches Weapon (Character -> Level -> Weapon); right changes it.
+    model.apply(1, SelectAction::Down);
+    model.apply(1, SelectAction::Down);
+    CHECK(model.pick(1).row == SelectRow::Weapon);
+    model.apply(1, SelectAction::Right);
+    CHECK(model.weapon(1)->number == 3);
+    model.apply(1, SelectAction::Right);
+    CHECK(model.weapon(1)->number == 1);  // wraps
+    // Another character starts on its own default weapon.
+    model.apply(1, SelectAction::Back);
+    model.apply(1, SelectAction::Right);
+    CHECK(model.pick(1).character == 2);
+    CHECK(model.weapon(1)->number == 0x19);
+    // Ludger has no weapon row: the cursor goes from Version to Ready.
+    model.apply(0, SelectAction::Down);
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Variant);
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Ready);
+}
+
 int main() {
     startsOnDifferentCharacters();
     characterSkipsTheOtherPlayers();
@@ -246,6 +290,8 @@ int main() {
     inputActsOncePerPressAndRepeats();
     levelTableParses();
     ludgerL1Cleared();
+    weaponTableParses();
+    weaponRowFollowsTheCharacter();
     std::printf("local vs tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
