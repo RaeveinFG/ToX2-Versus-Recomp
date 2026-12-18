@@ -558,6 +558,28 @@ bool setCharacterLevelField(std::uint32_t character, std::uint32_t level) {
     return true;
 }
 
+std::optional<std::vector<std::uint32_t>> readCharacterWords(std::uint32_t character, std::uint32_t offset,
+                                                             std::uint32_t count) {
+    const std::uint8_t* record = recordPointer(character);
+    if (record == nullptr || offset % 4u != 0u || count > kCharacterRecordBytes / 4u ||
+        offset > kCharacterRecordBytes - count * 4u) {
+        return std::nullopt;
+    }
+    const std::uint32_t at = kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride + offset;
+    if (!process().memory.isCommitted(at, count * 4u)) return std::nullopt;
+    std::vector<std::uint32_t> words(count);
+    for (std::uint32_t i = 0; i < count; ++i) words[i] = readGuestId(record + offset + i * 4u);
+    return words;
+}
+
+namespace {
+std::atomic<bool> g_ludger_l1_lock{false};
+}  // namespace
+
+void setLudgerL1Lock(bool on) { g_ludger_l1_lock.store(on); }
+
+bool ludgerL1Lock() { return g_ludger_l1_lock.load(); }
+
 bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields) {
     std::uint8_t* record = recordPointer(character);
     if (record == nullptr) return false;
@@ -666,6 +688,7 @@ bool savingBlocked() {
 void saveLoaded() {
     if (g_pvp_characters.load()) return;  // a load while on is caught by the level and weapon check when switching off
     g_records_unrestored.store(false);
+    g_ludger_l1_lock.store(false);  // the loaded Ludger is the save's own
     g_kept_items.clear();
     g_items_touched = false;
     g_records_touched = false;

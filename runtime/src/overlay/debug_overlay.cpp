@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <system_error>
 #include <optional>
 
 #include "core/game_mode.h"
@@ -22,6 +25,27 @@ namespace tox2 {
 namespace {
 
 constexpr float kBaseFontSize = 13.0f;
+// The Local VS screen draws text from 23 to 58 px at 1080p; one large raster keeps it sharp when scaled down.
+constexpr float kLocalVsFontPixels = 64.0f;
+
+// A font from the Windows font folder, or null when it is not there.
+ImFont* addSystemFont(const char* file, float pixels) {
+#ifdef _WIN32
+    const char* windir = std::getenv("WINDIR");  // NOLINT(concurrency-mt-unsafe): read once at startup
+    if (windir == nullptr) return nullptr;
+    const std::filesystem::path path = std::filesystem::path(windir) / "Fonts" / file;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return nullptr;
+    ImFontConfig config;
+    config.OversampleH = 1;
+    config.OversampleV = 1;
+    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path.string().c_str(), pixels, &config);
+#else
+    (void)file;
+    (void)pixels;
+    return nullptr;
+#endif
+}
 constexpr float kMinDeltaTime = 1e-4f;
 constexpr float kMaxDeltaTime = 0.1f;
 constexpr float kFirstDeltaTime = 1.0f / 60.0f;
@@ -144,6 +168,8 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
 }
 
 PresentOverlayRequests DebugOverlay::onFlip(const PresentFrameInfo& info) {
+    // About four times a second at 60 fps: a shortcut assigned in the menu is gone before a battle can use it.
+    if (++lock_check_counter_ % 15u == 0u) enforceLocalVsLocks();
     if (info.stats != nullptr) state_.frames.onFlip(*info.stats, FrameStatsHistory::Clock::now());
     state_.dumps = info.dumps;
     state_.last_dump = info.last_requested_dump;
@@ -238,6 +264,9 @@ const char* DebugOverlay::setUpContext() {
     ImFontConfig font_config;
     font_config.SizePixels = std::round(kBaseFontSize * scale);
     io.Fonts->AddFontDefault(&font_config);
+    // The default font stays the overlay's own (added first); the Local VS screen draws with these large ones.
+    local_vs_fonts_.regular = addSystemFont("segoeui.ttf", std::round(kLocalVsFontPixels * scale));
+    local_vs_fonts_.bold = addSystemFont("segoeuib.ttf", std::round(kLocalVsFontPixels * scale));
     if (overlay_platform::usesPointCoordinates()) {
         // Layout stays in points; the atlas is rasterised at the framebuffer's pixel density.
         io.FontGlobalScale = 1.0f / scale;
@@ -343,7 +372,8 @@ void DebugOverlay::updateLocalVs() {
         closeLocalVs();
         return;
     }
-    if (local_vs_->confirmed()) {
+    local_vs_->tick(LocalVsModel::Clock::now());
+    if (local_vs_->started()) {
         if (const std::optional<std::string> error = applyLocalVsPicks(*local_vs_)) {
             // Keep the picks; both players stay on the screen, no longer ready, and can try again.
             local_vs_status_ = *error;
@@ -353,7 +383,8 @@ void DebugOverlay::updateLocalVs() {
             return;
         }
     }
-    drawLocalVsScreen(*local_vs_, local_vs_status_, padButtonName(buttons.enter), padButtonName(buttons.back));
+    drawLocalVsScreen(*local_vs_, local_vs_status_, padButtonName(buttons.enter), padButtonName(buttons.back),
+                      local_vs_fonts_);
 }
 
 void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) {

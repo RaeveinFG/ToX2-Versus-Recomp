@@ -1,5 +1,6 @@
 // Self-checking tests for the Local VS character select logic (overlay/local_vs_model.h). No game, pad or ImGui.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -32,7 +33,7 @@ void startsOnDifferentCharacters() {
     const LocalVsModel model;
     CHECK(model.pick(0).character == tox2::kLudger);
     CHECK(model.pick(1).character == 1);
-    CHECK(!model.confirmed() && !model.cancelled());
+    CHECK(!model.bothReady() && !model.started() && !model.cancelled());
 }
 
 void characterSkipsTheOtherPlayers() {
@@ -50,12 +51,12 @@ void characterSkipsTheOtherPlayers() {
     CHECK(model.pick(1).character == 3);
 }
 
-void weaponRowOnlyForLudger() {
+void variantRowOnlyForLudger() {
     LocalVsModel model;
-    // P1 is Ludger: Character, Level, Weapon, Ready.
+    // P1 is Ludger: Character, Level, Variant, Ready.
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Down);
-    CHECK(model.pick(0).row == SelectRow::Weapon);
+    CHECK(model.pick(0).row == SelectRow::Variant);
     // P2 is Jude: Level is followed by Ready.
     model.apply(1, SelectAction::Down);
     model.apply(1, SelectAction::Down);
@@ -65,17 +66,17 @@ void weaponRowOnlyForLudger() {
     CHECK(model.pick(1).row == SelectRow::Ready);
 }
 
-void ludgerLeavesOneWeaponHome() {
+void ludgerVariantCycles() {
     LocalVsModel model;
-    CHECK(model.pick(0).left_home == tox2::LudgerWeapon::Guns);
-    auto taken = model.pick(0).ludgerWeapons();
-    CHECK(taken[0] == tox2::LudgerWeapon::DualSwords && taken[1] == tox2::LudgerWeapon::Hammer);
+    CHECK(model.pick(0).ludger_mode == tox2::LudgerMode::Balanced);
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Down);
-    model.apply(0, SelectAction::Right);  // Guns -> wraps to DualSwords staying home
-    CHECK(model.pick(0).left_home == tox2::LudgerWeapon::DualSwords);
-    taken = model.pick(0).ludgerWeapons();
-    CHECK(taken[0] == tox2::LudgerWeapon::Hammer && taken[1] == tox2::LudgerWeapon::Guns);
+    model.apply(0, SelectAction::Right);
+    CHECK(model.pick(0).ludger_mode == tox2::LudgerMode::Unleashed);
+    model.apply(0, SelectAction::Right);  // wraps
+    CHECK(model.pick(0).ludger_mode == tox2::LudgerMode::Balanced);
+    model.apply(0, SelectAction::Left);
+    CHECK(model.pick(0).ludger_mode == tox2::LudgerMode::Unleashed);
 }
 
 void levelCycles() {
@@ -90,11 +91,14 @@ void levelCycles() {
 }
 
 void bothReadyConfirms() {
+    using Clock = LocalVsModel::Clock;
+    using std::chrono::milliseconds;
     LocalVsModel model;
+    const Clock::time_point t0{};
     // Accept moves down a row until Ready, where it readies.
     for (int i = 0; i < 4; ++i) model.apply(0, SelectAction::Accept);
     CHECK(model.pick(0).ready);
-    CHECK(!model.confirmed());
+    CHECK(!model.bothReady());
     // A ready player ignores everything but Back.
     model.apply(0, SelectAction::Left);
     CHECK(model.pick(0).character == tox2::kLudger);
@@ -102,12 +106,31 @@ void bothReadyConfirms() {
     CHECK(!model.pick(0).ready);
     for (int i = 0; i < 4; ++i) model.apply(0, SelectAction::Accept);
     for (int i = 0; i < 3; ++i) model.apply(1, SelectAction::Accept);
-    CHECK(model.confirmed());
-    // After confirming, actions change nothing until unready().
+    CHECK(model.bothReady());
+
+    // The countdown: 3, 2, 1, then started.
+    model.tick(t0);
+    CHECK(!model.started() && model.secondsLeft(t0) == 3);
+    model.tick(t0 + milliseconds(1500));
+    CHECK(!model.started() && model.secondsLeft(t0 + milliseconds(1500)) == 2);
+    model.tick(t0 + milliseconds(2999));
+    CHECK(!model.started() && model.secondsLeft(t0 + milliseconds(2999)) == 1);
+
+    // Backing out during the countdown stops it; readying again starts it over.
     model.apply(1, SelectAction::Back);
-    CHECK(model.confirmed());
+    model.tick(t0 + milliseconds(3500));
+    CHECK(!model.started() && model.secondsLeft(t0 + milliseconds(3500)) == 0);
+    model.apply(1, SelectAction::Accept);
+    model.tick(t0 + milliseconds(4000));
+    CHECK(model.secondsLeft(t0 + milliseconds(4000)) == 3);
+    model.tick(t0 + milliseconds(7000));
+    CHECK(model.started());
+
+    // After starting, actions change nothing until unready().
+    model.apply(1, SelectAction::Back);
+    CHECK(model.started() && model.pick(1).ready);
     model.unready();
-    CHECK(!model.confirmed() && !model.pick(0).ready && !model.pick(1).ready);
+    CHECK(!model.started() && !model.bothReady() && !model.pick(0).ready && !model.pick(1).ready);
 }
 
 void backFromTopRowCancels() {
@@ -163,18 +186,44 @@ void levelTableParses() {
     CHECK(LevelTable::parse("").size() == 0);
 }
 
+void ludgerL1Cleared() {
+    using tox2::LudgerWeapon;
+    CHECK(tox2::ludgerArteSet(LudgerWeapon::DualSwords) == 0x4960u);
+    CHECK(tox2::ludgerArteSet(LudgerWeapon::Hammer) == 0x49c8u);
+    CHECK(tox2::ludgerArteSet(LudgerWeapon::Guns) == 0x4a30u);
+    const auto fields = tox2::ludgerL1ClearFields();
+    // Three weapon sets and the active set, 12 L1 words each, all set to 0.
+    CHECK(fields.size() == 4u * tox2::kArteSetL1Words);
+    CHECK(fields[0].first == 0x4974u);   // Dual Swords: arte button with L1, neutral (set + 0x14)
+    CHECK(fields[4].first == 0x4994u);   // Dual Swords: right stick with L1, first type (set + 0x34)
+    CHECK(fields[8].first == 0x49b4u);   // Dual Swords: right stick with L1, first arte id (set + 0x54)
+    CHECK(fields[12].first == 0x49dcu);  // Hammer
+    CHECK(fields[24].first == 0x4a44u);  // Guns
+    CHECK(fields[36].first == 0x4628u);  // active set: where the L1 test arte landed
+    const bool all_zero =
+            std::all_of(fields.begin(), fields.end(), [](const auto& field) { return field.second == 0u; });
+    CHECK(all_zero);
+    // Never touches the arte button (set + 0x04..0x10) or the plain right stick (types 0x24..0x30, ids 0x44..0x50).
+    const bool keeps_plain = std::none_of(fields.begin(), fields.end(), [](const auto& field) {
+        const std::uint32_t at = field.first >= 0x4960u ? (field.first - 0x4960u) % 0x68u : field.first - 0x4614u;
+        return at < 0x14u || (at >= 0x24u && at < 0x34u) || (at >= 0x44u && at < 0x54u);
+    });
+    CHECK(keeps_plain);
+}
+
 }  // namespace
 
 int main() {
     startsOnDifferentCharacters();
     characterSkipsTheOtherPlayers();
-    weaponRowOnlyForLudger();
-    ludgerLeavesOneWeaponHome();
+    variantRowOnlyForLudger();
+    ludgerVariantCycles();
     levelCycles();
     bothReadyConfirms();
     backFromTopRowCancels();
     inputActsOncePerPressAndRepeats();
     levelTableParses();
+    ludgerL1Cleared();
     std::printf("local vs tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

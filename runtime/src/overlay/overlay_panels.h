@@ -23,6 +23,9 @@ void drawPvpHud(const OverlayState& state);
 void togglePvpMatch();
 // Local VS: puts P1's character in party position 1 and P2's in position 2 (trading places with whoever held
 // them), raises both to the picked level and gives All Gear. Returns the reason when it could not, or nothing.
+// Keeps the Local VS rules in force after the pick: empties L1 artes added to Balanced Ludger. Cheap when no
+// rule is on; call it regularly (the overlay does every few frames).
+void enforceLocalVsLocks();
 std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model);
 // True once after a 1v1 started, so the overlay can open the HUD with it.
 bool takePvpHudWanted();

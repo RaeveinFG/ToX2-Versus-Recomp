@@ -8,23 +8,20 @@ const char* characterName(std::uint32_t character) {
     return character < kNames.size() ? kNames[character] : "?";
 }
 
-const char* ludgerWeaponName(LudgerWeapon weapon) {
-    switch (weapon) {
-        case LudgerWeapon::DualSwords: return "Dual Swords";
-        case LudgerWeapon::Hammer: return "Hammer";
-        case LudgerWeapon::Guns: return "Guns";
+const char* ludgerModeName(LudgerMode mode) {
+    switch (mode) {
+        case LudgerMode::Balanced: return "Balanced Ludger";
+        case LudgerMode::Unleashed: return "Ludger Unleashed";
     }
     return "?";
 }
 
-std::array<LudgerWeapon, 2> PlayerPick::ludgerWeapons() const {
-    std::array<LudgerWeapon, 2> taken{};
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < kLudgerWeaponCount && count < taken.size(); ++i) {
-        const auto weapon = static_cast<LudgerWeapon>(i);
-        if (weapon != left_home) taken[count++] = weapon;
+std::array<const char*, 2> ludgerModeDescription(LudgerMode mode) {
+    switch (mode) {
+        case LudgerMode::Balanced: return {"24 artes: 3 weapons x 8", "(arte button + right stick), none with L1."};
+        case LudgerMode::Unleashed: return {"48 artes: 3 weapons x 16", "(arte button + right stick, with L1 too)."};
     }
-    return taken;
+    return {"", ""};
 }
 
 LocalVsModel::LocalVsModel() {
@@ -33,7 +30,7 @@ LocalVsModel::LocalVsModel() {
 }
 
 bool LocalVsModel::rowShown(const PlayerPick& pick, SelectRow row) const {
-    return row != SelectRow::Weapon || pick.character == kLudger;
+    return row != SelectRow::Variant || pick.character == kLudger;
 }
 
 void LocalVsModel::moveRow(PlayerPick& pick, int step) {
@@ -65,9 +62,9 @@ void LocalVsModel::change(int player, int step) {
             pick.level_index = static_cast<std::size_t>((static_cast<int>(pick.level_index) + step + count) % count);
             break;
         }
-        case SelectRow::Weapon: {
-            const auto count = static_cast<int>(kLudgerWeaponCount);
-            pick.left_home = static_cast<LudgerWeapon>((static_cast<int>(pick.left_home) + step + count) % count);
+        case SelectRow::Variant: {
+            const auto count = static_cast<int>(kLudgerModeCount);
+            pick.ludger_mode = static_cast<LudgerMode>((static_cast<int>(pick.ludger_mode) + step + count) % count);
             break;
         }
         case SelectRow::Ready: break;
@@ -75,7 +72,7 @@ void LocalVsModel::change(int player, int step) {
 }
 
 void LocalVsModel::apply(int player, SelectAction action) {
-    if (confirmed() || cancelled_) return;
+    if (started_ || cancelled_) return;
     player = player == 0 ? 0 : 1;
     PlayerPick& pick = picks_[player];
     if (pick.ready) {
@@ -105,6 +102,30 @@ void LocalVsModel::apply(int player, SelectAction action) {
     }
     // Leaving Ludger hides the weapon row; a cursor still on it moves down to Ready.
     if (!rowShown(pick, pick.row)) pick.row = SelectRow::Ready;
+}
+
+void LocalVsModel::tick(Clock::time_point now) {
+    if (started_) return;
+    if (!bothReady()) {
+        both_ready_since_.reset();
+        return;
+    }
+    if (!both_ready_since_) both_ready_since_ = now;
+    if (now - *both_ready_since_ >= kLocalVsStartDelay) started_ = true;
+}
+
+int LocalVsModel::secondsLeft(Clock::time_point now) const {
+    if (started_ || !both_ready_since_ || !bothReady()) return 0;
+    const auto left = kLocalVsStartDelay - (now - *both_ready_since_);
+    if (left <= Clock::duration::zero()) return 0;
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(left).count();
+    return static_cast<int>((ms + 999) / 1000);
+}
+
+void LocalVsModel::unready() {
+    picks_[0].ready = picks_[1].ready = false;
+    started_ = false;
+    both_ready_since_.reset();
 }
 
 std::vector<SelectAction> SelectInput::update(const SelectSample& sample, Clock::time_point now) {
@@ -217,6 +238,23 @@ std::optional<LevelFields> LevelTable::find(std::uint32_t character, int level) 
         if (it->character == character && it->level == level) return it->fields;
     }
     return std::nullopt;
+}
+
+std::uint32_t ludgerArteSet(LudgerWeapon weapon) {
+    return kLudgerArteSetFirst + static_cast<std::uint32_t>(weapon) * kLudgerArteSetStride;
+}
+
+LevelFields ludgerL1ClearFields() {
+    LevelFields fields;
+    const auto clear = [&fields](std::uint32_t set) {
+        for (const std::uint32_t group :
+             {kArteSetL1Offset, kArteSetL1ShortcutTypesOffset, kArteSetL1ShortcutIdsOffset}) {
+            for (std::uint32_t i = 0; i < 4u; ++i) fields.emplace_back(set + group + i * 4u, 0u);
+        }
+    };
+    for (std::size_t i = 0; i < kLudgerWeaponCount; ++i) clear(ludgerArteSet(static_cast<LudgerWeapon>(i)));
+    clear(kActiveArteSet);
+    return fields;
 }
 
 }  // namespace tox2

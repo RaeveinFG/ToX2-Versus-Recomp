@@ -21,43 +21,58 @@ inline constexpr std::uint32_t kLastCharacter = 9;
 inline constexpr std::uint32_t kLudger = 9;
 // The levels the runtime knows the EXP for (pvpLevelExp in core/guest_dump.h).
 inline constexpr std::array<std::uint32_t, 3> kLocalVsLevels = {30, 50, 100};
-// Ludger keeps all three weapons in battle; two are picked to carry his artes, the third has none.
+// Ludger's weapons, in the order of their arte sets in his record.
 enum class LudgerWeapon : std::uint8_t { DualSwords, Hammer, Guns };
 inline constexpr std::size_t kLudgerWeaponCount = 3;
+// Which Ludger fights. Balanced keeps all three weapons with 8 artes each (arte button and right stick shortcuts)
+// but nothing while L1 is held; Unleashed keeps everything, to find out in play whether he needs limits at all.
+enum class LudgerMode : std::uint8_t { Balanced, Unleashed };
+inline constexpr std::size_t kLudgerModeCount = 2;
 
 const char* characterName(std::uint32_t character);
-const char* ludgerWeaponName(LudgerWeapon weapon);
+const char* ludgerModeName(LudgerMode mode);
+// Two short lines that explain a Ludger version under its row.
+std::array<const char*, 2> ludgerModeDescription(LudgerMode mode);
 
 enum class SelectAction : std::uint8_t { Up, Down, Left, Right, Accept, Back };
 
-// The rows of one player's half, top to bottom. Weapon (which of Ludger's weapons stays home) shows only for Ludger.
-enum class SelectRow : std::uint8_t { Character, Level, Weapon, Ready };
+// The rows of one player's half, top to bottom. Variant (which Ludger) shows only for Ludger.
+enum class SelectRow : std::uint8_t { Character, Level, Variant, Ready };
 
 struct PlayerPick {
     std::uint32_t character = kFirstCharacter;
     std::size_t level_index = 0;  // into kLocalVsLevels
-    LudgerWeapon left_home = LudgerWeapon::Guns;
+    LudgerMode ludger_mode = LudgerMode::Balanced;
     SelectRow row = SelectRow::Character;
     bool ready = false;
 
     std::uint32_t level() const { return kLocalVsLevels[level_index]; }
-    // The two weapons Ludger takes, in LudgerWeapon order.
-    std::array<LudgerWeapon, 2> ludgerWeapons() const;
 };
+
+// How long both players stay ready before the picks go through; either can still back out meanwhile.
+inline constexpr std::chrono::milliseconds kLocalVsStartDelay{3000};
 
 class LocalVsModel {
 public:
+    using Clock = std::chrono::steady_clock;
+
     // P1 starts on Ludger and P2 on Jude, so the two never start on the same character.
     LocalVsModel();
 
-    // Applies one action of `player` (0 or 1). Ignored once the select is confirmed or cancelled.
+    // Applies one action of `player` (0 or 1). Ignored once the select has started or is cancelled.
     void apply(int player, SelectAction action);
 
     const PlayerPick& pick(int player) const { return picks_[player == 0 ? 0 : 1]; }
-    // Both players are ready: the picks are final.
-    bool confirmed() const { return picks_[0].ready && picks_[1].ready; }
+    // Both players are ready: the countdown runs.
+    bool bothReady() const { return picks_[0].ready && picks_[1].ready; }
+    // Advances the countdown to `now`: it starts when both are ready and resets when either backs out.
+    void tick(Clock::time_point now);
+    // Both stayed ready for kLocalVsStartDelay: the picks are final.
+    bool started() const { return started_; }
+    // Whole seconds left on the countdown, rounded up (3, 2, 1); 0 when it is not running.
+    int secondsLeft(Clock::time_point now) const;
     // Takes both players' Ready back, for when the picks could not be applied.
-    void unready() { picks_[0].ready = picks_[1].ready = false; }
+    void unready();
     // A player backed out of the screen from the top row before being ready.
     bool cancelled() const { return cancelled_; }
 
@@ -68,6 +83,8 @@ private:
 
     std::array<PlayerPick, 2> picks_{};
     bool cancelled_ = false;
+    bool started_ = false;
+    std::optional<Clock::time_point> both_ready_since_;
 };
 
 // What one pad holds this frame, already reduced to the select's six inputs (d-pad or left stick, Cross, Circle).
@@ -122,5 +139,24 @@ private:
     std::vector<Entry> entries_;
     int skipped_ = 0;
 };
+
+// Ludger's arte sets in his character record: one stored set per weapon, kLudgerArteSetStride apart, each a header
+// word then the slot words: 4 for the arte button's directions, 4 for the same with L1 held, then 8 right stick
+// shortcut types and 8 shortcut arte ids (4 plain, then 4 with L1 held). The active set, what the weapon in hand
+// uses, has the same layout at kActiveArteSet. Found with snapshots; the L1 halves of the shortcuts are inferred.
+
+inline constexpr std::uint32_t kLudgerArteSetFirst = 0x4960;
+inline constexpr std::uint32_t kLudgerArteSetStride = 0x68;
+inline constexpr std::uint32_t kActiveArteSet = 0x4614;
+inline constexpr std::uint32_t kArteSetL1Offset = 0x14;               // arte button with L1: 4 words
+inline constexpr std::uint32_t kArteSetL1ShortcutTypesOffset = 0x34;  // right stick with L1: 4 type words
+inline constexpr std::uint32_t kArteSetL1ShortcutIdsOffset = 0x54;    // right stick with L1: 4 arte id words
+inline constexpr std::uint32_t kArteSetL1Words = 12;                  // the three groups of 4
+
+std::uint32_t ludgerArteSet(LudgerWeapon weapon);
+
+// The record words that empty everything Ludger uses with L1 held, for Balanced Ludger: in each weapon's set and the
+// active set.
+LevelFields ludgerL1ClearFields();
 
 }  // namespace tox2

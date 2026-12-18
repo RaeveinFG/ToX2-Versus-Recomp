@@ -102,6 +102,14 @@ bool setCharacterLevelField(std::uint32_t character, std::uint32_t level);
 bool setCharacterExp(std::uint32_t character, std::uint32_t exp);
 // Total EXP at which `character` reaches `level`; known for the PvP levels 30, 50 and 100.
 std::optional<std::uint32_t> pvpLevelExp(std::uint32_t character, std::uint32_t level);
+// Reads `count` big-endian words from `character`'s record starting at `offset`. Empty when the record is not there
+// or the range leaves the record.
+std::optional<std::vector<std::uint32_t>> readCharacterWords(std::uint32_t character, std::uint32_t offset,
+                                                             std::uint32_t count);
+// Balanced Ludger's L1 lock: on from a Local VS pick until a save is loaded. While on, the overlay empties any arte a
+// player assigns to Ludger with L1 held (arte button or right stick).
+void setLudgerL1Lock(bool on);
+bool ludgerL1Lock();
 // Writes big-endian words into `character`'s record at the given offsets (each below kCharacterRecordBytes - 4),
 // for the Local VS level table: level, HP/TP, EXP and stats captured from a real level-up. Blocks saving until a
 // save is loaded, like the other record changes. False when the record is not there or an offset is out of range.

@@ -7,178 +7,243 @@
 #include <string>
 #include <vector>
 
-#include "imgui.h"
-
 namespace tox2 {
 namespace {
 
-constexpr float kBaseFontSize = 13.0f;  // the overlay's font size before DPI scaling
-constexpr float kPanelWidth = 760.0f;   // in base units
+// The layout is Raven's mockup at 1920x1080, in pixels; everything is scaled by the screen height / 1080.
+constexpr float kLayoutHeight = 1080.0f;
+constexpr float kPanelWidth = 1240.0f;
+constexpr float kPanelBorder = 5.0f;
+constexpr float kPanelRounding = 22.0f;
+constexpr float kPadTop = 44.0f, kPadSide = 52.0f, kPadBottom = 38.0f;
+constexpr float kTitleSize = 58.0f, kTitleSpacing = 22.0f;
+constexpr float kSubSize = 27.0f, kSubGap = 10.0f;
+constexpr float kColumnsGap = 36.0f, kColumnGap = 30.0f;
+constexpr float kCardBorder = 4.0f, kCardRounding = 16.0f;
+constexpr float kCardPadTop = 26.0f, kCardPadSide = 30.0f, kCardPadBottom = 24.0f;
+constexpr float kTagSize = 34.0f, kTagGap = 14.0f;
+constexpr float kRowSize = 29.0f, kRowPadY = 9.0f, kRowPadX = 10.0f;
+constexpr float kNoteSize = 23.0f, kNoteLine = 1.45f;
+constexpr float kFootGap = 34.0f, kTestSize = 27.0f, kControlsSize = 23.0f, kControlsLine = 1.5f;
 
 constexpr ImU32 rgba(int r, int g, int b, float a = 1.0f) {
     return IM_COL32(r, g, b, static_cast<int>(a * 255.0f + 0.5f));
 }
 
-// The start screen's colors, so both screens look like one menu.
-constexpr ImU32 kGold = rgba(0xf0, 0xb4, 0x29);
-constexpr ImU32 kBannerGold = rgba(0xff, 0xd9, 0x4d);
-constexpr ImU32 kText = rgba(0xd8, 0xd2, 0xea);
-constexpr ImU32 kMuted = rgba(0xb9, 0xa8, 0xd9);
-constexpr ImU32 kWarning = rgba(0xff, 0xb3, 0x47);
-constexpr std::array<ImU32, 2> kPlayerColor = {rgba(0x4d, 0xb8, 0xfa), rgba(0xf5, 0x5c, 0x9e)};
+constexpr ImU32 kPanelBg = rgba(38, 20, 84, 0.97f);
+constexpr ImU32 kGold = rgba(0xff, 0xb6, 0x2e);
+constexpr ImU32 kTitle = rgba(0xff, 0xd2, 0x3e);
+constexpr ImU32 kTitleShadow = rgba(0x7a, 0x4d, 0x00);
+constexpr ImU32 kSub = rgba(0xe8, 0xe2, 0xff);
+constexpr ImU32 kCardBg = rgba(16, 8, 40, 0.65f);
+constexpr ImU32 kKey = rgba(0xcf, 0xc6, 0xf5);
+constexpr ImU32 kNote = rgba(0xd9, 0xf2, 0xff);
+constexpr ImU32 kReady = rgba(0xb9, 0xff, 0xce);
+constexpr ImU32 kSelectedBg = rgba(0xff, 0xb6, 0x2e, 0.16f);
+constexpr std::array<ImU32, 2> kPlayerColor = {rgba(0x37, 0xb6, 0xff), rgba(0xff, 0x5f, 0x9e)};
 
-void boldText(ImDrawList* draw, float size, ImVec2 at, ImU32 color, const char* text) {
-    draw->AddText(ImGui::GetFont(), size, at, color, text);
-    draw->AddText(ImGui::GetFont(), size, ImVec2(at.x + 1.0f, at.y), color, text);
-}
+// Draws text in one of the screen's fonts at a layout size, scaled. Without a bold font, bold is the regular one
+// drawn twice, one pixel apart.
+class Painter {
+public:
+    Painter(ImDrawList* draw, const LocalVsFonts& fonts, float scale)
+        : draw_(draw),
+          regular_(fonts.regular != nullptr ? fonts.regular : ImGui::GetFont()),
+          bold_(fonts.bold),
+          scale_(scale) {}
 
-ImVec2 textSize(float size, const char* text) { return ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text); }
+    float px(float layout) const { return layout * scale_; }
 
-float centredLine(ImDrawList* draw, float size, float left, float right, float y, ImU32 color, const char* text,
-                  bool bold) {
-    const ImVec2 extent = textSize(size, text);
-    const ImVec2 at(left + (right - left - extent.x) * 0.5f, y);
-    if (bold) {
-        boldText(draw, size, at, color, text);
-    } else {
-        draw->AddText(ImGui::GetFont(), size, at, color, text);
+    float width(float size, const char* text, bool bold = false) const {
+        return font(bold)->CalcTextSizeA(px(size), FLT_MAX, 0.0f, text).x;
     }
-    return y + extent.y;
+
+    void text(float size, ImVec2 at, ImU32 color, const char* text, bool bold = false) const {
+        draw_->AddText(font(bold), px(size), at, color, text);
+        if (bold && bold_ == nullptr) draw_->AddText(regular_, px(size), ImVec2(at.x + 1.0f, at.y), color, text);
+    }
+
+    // Centred between `left` and `right`; returns the y under the line.
+    float centred(float size, float left, float right, float y, ImU32 color, const char* text, bool bold = false,
+                  float line = 1.25f) const {
+        this->text(size, ImVec2(left + (right - left - width(size, text, bold)) * 0.5f, y), color, text, bold);
+        return y + px(size) * line;
+    }
+
+    ImDrawList* draw() const { return draw_; }
+
+private:
+    ImFont* font(bool bold) const { return bold && bold_ != nullptr ? bold_ : regular_; }
+
+    ImDrawList* draw_;
+    ImFont* regular_;
+    ImFont* bold_;
+    float scale_;
+};
+
+float rowHeight() { return kRowSize * 1.25f + 2.0f * kRowPadY; }
+float noteHeight() { return 2.0f * kNoteSize * kNoteLine + 12.0f; }
+
+// A half's height in layout pixels: Ludger has the Version row and its two explanation lines.
+float cardHeight(const PlayerPick& pick) {
+    const bool ludger = pick.character == kLudger;
+    return kCardPadTop + kTagSize * 1.2f + kTagGap + rowHeight() * (ludger ? 4.0f : 3.0f) +
+           (ludger ? noteHeight() : 0.0f) + kCardPadBottom;
 }
 
-// One player's half: the rows, the cursor and the Ready state. Returns the half's height.
-float drawHalf(ImDrawList* draw, const PlayerPick& pick, int player, ImVec2 from, float width, float unit) {
-    const float font = ImGui::GetFontSize();
-    const float row_height = font * 1.9f;
+// One player's card: the rows, the cursor and the Ready state.
+void drawCard(const Painter& p, const PlayerPick& pick, int player, ImVec2 from, float width, float height,
+              const std::string& cancel_hint) {
+    ImDrawList* draw = p.draw();
     const ImU32 color = kPlayerColor[player];
+    const ImVec2 to(from.x + width, from.y + p.px(height));
+    draw->AddRectFilled(from, to, kCardBg, p.px(kCardRounding));
+    draw->AddRect(from, to, pick.ready ? kReady : color, p.px(kCardRounding), 0, p.px(kCardBorder));
+
     struct Row {
         SelectRow row;
-        const char* label;
+        std::string key;
         std::string value;
     };
     std::vector<Row> rows;
     rows.push_back({SelectRow::Character, "Character", characterName(pick.character)});
     rows.push_back({SelectRow::Level, "Level", std::format("{}", pick.level())});
-    if (pick.character == kLudger) {
-        const auto taken = pick.ludgerWeapons();
-        rows.push_back({SelectRow::Weapon, "Artes on",
-                        std::format("{} + {}", ludgerWeaponName(taken[0]), ludgerWeaponName(taken[1]))});
-    }
-    rows.push_back(
-            {SelectRow::Ready, pick.ready ? "READY" : "Ready", pick.ready ? "waiting for the other player" : ""});
+    if (pick.character == kLudger) rows.push_back({SelectRow::Variant, "Version", ludgerModeName(pick.ludger_mode)});
+    rows.push_back({SelectRow::Ready, pick.ready ? "READY" : "Ready", pick.ready ? cancel_hint : ""});
 
-    const float header = font * 1.6f + 10.0f * unit;
-    const float height = header + row_height * static_cast<float>(rows.size()) + 12.0f * unit;
-    const ImVec2 to(from.x + width, from.y + height);
-    const float rounding = 8.0f * unit;
-    draw->AddRectFilled(from, to, rgba(0xff, 0xff, 0xff, 0.03f), rounding);
-    draw->AddRect(from, to, pick.ready ? kGold : color, rounding, 0, (pick.ready ? 2.5f : 1.5f) * unit);
-
-    const float pad = 12.0f * unit;
-    boldText(draw, font * 1.4f, ImVec2(from.x + pad, from.y + 8.0f * unit), color, player == 0 ? "P1" : "P2");
-    float y = from.y + header;
+    const float left = from.x + p.px(kCardPadSide);
+    const float right = to.x - p.px(kCardPadSide);
+    float y = from.y + p.px(kCardPadTop);
+    p.text(kTagSize, ImVec2(left, y), color, player == 0 ? "P1" : "P2", true);
+    y += p.px(kTagSize * 1.2f + kTagGap);
     for (const Row& row : rows) {
         const bool lit = !pick.ready && pick.row == row.row;
-        const ImVec2 row_from(from.x + 6.0f * unit, y);
-        const ImVec2 row_to(to.x - 6.0f * unit, y + row_height - 4.0f * unit);
+        const ImVec2 row_from(left - p.px(kRowPadX), y);
+        const ImVec2 row_to(right + p.px(kRowPadX), y + p.px(rowHeight()));
         if (lit) {
-            draw->AddRectFilled(row_from, row_to, rgba(0xff, 0xff, 0xff, 0.07f), 5.0f * unit);
-            draw->AddRect(row_from, row_to, kGold, 5.0f * unit, 0, 1.5f * unit);
+            draw->AddRectFilled(row_from, row_to, kSelectedBg, p.px(8.0f));
+            draw->AddRect(row_from, row_to, kGold, p.px(8.0f), 0, p.px(3.0f));
         }
-        const float text_y = y + (row_height - 4.0f * unit - font) * 0.5f;
-        const bool is_ready_row = row.row == SelectRow::Ready;
-        const ImU32 label_color = is_ready_row && pick.ready ? kGold : (lit ? IM_COL32_WHITE : kMuted);
-        boldText(draw, font, ImVec2(from.x + pad, text_y), label_color, row.label);
+        const float text_y = y + p.px(kRowPadY);
+        const bool is_ready = row.row == SelectRow::Ready;
+        const ImU32 key_color = is_ready ? kReady : (lit ? IM_COL32_WHITE : kKey);
+        p.text(kRowSize, ImVec2(left, text_y), key_color, row.key.c_str(), lit || is_ready);
         if (!row.value.empty()) {
             // Arrows show that left and right change the value.
-            const std::string shown = !is_ready_row && lit ? "<  " + row.value + "  >" : row.value;
-            const ImVec2 extent = textSize(font, shown.c_str());
-            draw->AddText(ImGui::GetFont(), font, ImVec2(to.x - pad - extent.x, text_y), lit ? IM_COL32_WHITE : kText,
-                          shown.c_str());
+            const std::string shown = !is_ready && lit ? "<  " + row.value + "  >" : row.value;
+            const ImU32 value_color = is_ready ? kReady : IM_COL32_WHITE;
+            p.text(kRowSize, ImVec2(right - p.width(kRowSize, shown.c_str(), true), text_y), value_color, shown.c_str(),
+                   true);
         }
-        y += row_height;
+        y += p.px(rowHeight());
+        if (row.row == SelectRow::Variant) {
+            // The chosen version, explained, so players know what they pick.
+            float note_y = y + p.px(6.0f);
+            for (const char* line : ludgerModeDescription(pick.ludger_mode)) {
+                p.text(kNoteSize, ImVec2(left, note_y), kNote, line);
+                note_y += p.px(kNoteSize * kNoteLine);
+            }
+            y += p.px(noteHeight());
+        }
     }
-    return height;
 }
 
 }  // namespace
 
 void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std::string_view enter,
-                       std::string_view back) {
+                       std::string_view back, const LocalVsFonts& fonts) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float font = ImGui::GetFontSize();
-    const float unit = font / kBaseFontSize;
-    const float pad = 16.0f * unit;
-    const float width = std::min(kPanelWidth * unit, viewport->Size.x - 2.0f * pad);
+    // Fit the 1240 px panel into narrow windows too.
+    const float scale = std::min(viewport->Size.y / kLayoutHeight, viewport->Size.x / (kPanelWidth + 2.0f * kPadSide));
 
     ImGui::SetNextWindowPos(viewport->Pos);
     ImGui::SetNextWindowSize(viewport->Size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.024f, 0.125f, 0.88f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.043f, 0.02f, 0.114f, 0.88f));
     ImGui::Begin("##localvs", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoInputs);
-    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const Painter p(ImGui::GetWindowDrawList(), fonts, scale);
+    ImDrawList* draw = p.draw();
 
-    // The panel's height depends on whether a half shows Ludger's weapon row, so it is measured from the rows.
-    const float row_height = font * 1.9f;
-    auto rowsOf = [](const PlayerPick& pick) { return pick.character == kLudger ? 4.0f : 3.0f; };
-    const float half_height = font * 1.6f + 10.0f * unit +
-                              row_height * std::max(rowsOf(model.pick(0)), rowsOf(model.pick(1))) + 12.0f * unit;
-    const float banner_size = font * 1.35f;
-    const float small_size = font * 0.9f;
-    const float height = pad + banner_size + 4.0f * unit + font + 14.0f * unit + half_height + 14.0f * unit +
-                         small_size * 3.0f + 10.0f * unit + pad;
-    const ImVec2 from(viewport->Pos.x + (viewport->Size.x - width) * 0.5f,
-                      viewport->Pos.y + std::max(pad, (viewport->Size.y - height) * 0.5f));
-    const ImVec2 to(from.x + width, from.y + height);
-    const float rounding = 10.0f * unit;
-    const ImU32 top = rgba(0x25, 0x12, 0x44);
-    const ImU32 bottom = rgba(0x13, 0x08, 0x26);
-    draw->AddRectFilled(from, to, bottom, rounding);
-    draw->AddRectFilledMultiColor(ImVec2(from.x, from.y + rounding), ImVec2(to.x, to.y - rounding), top, top, bottom,
-                                  bottom);
-    draw->AddRectFilled(from, ImVec2(to.x, from.y + rounding * 2.0f), top, rounding, ImDrawFlags_RoundCornersTop);
-    draw->AddRect(from, to, kGold, rounding, 0, 2.0f * unit);
-
-    const float left = from.x + pad;
-    const float right = to.x - pad;
-    float y = from.y + pad;
-    y = centredLine(draw, banner_size, left, right, y, kBannerGold, "L O C A L   V S", true);
-    y += 4.0f * unit;
-    y = centredLine(draw, font, left, right, y, IM_COL32_WHITE, "Pick your fighter. Best of 5.", false);
-    y += 14.0f * unit;
-
-    const float gap = 14.0f * unit;
-    const float half_width = (right - left - gap) * 0.5f;
-    drawHalf(draw, model.pick(0), 0, ImVec2(left, y), half_width, unit);
-    drawHalf(draw, model.pick(1), 1, ImVec2(left + half_width + gap, y), half_width, unit);
-    y += half_height + 14.0f * unit;
-
-    if (!status.empty()) {
-        y = centredLine(draw, small_size, left, right, y, kWarning, status.c_str(), true);
-    } else if (model.pick(0).character == kLudger || model.pick(1).character == kLudger) {
-        // Ludger keeps all three weapons in battle; the pick only decides which two carry his artes.
-        y = centredLine(draw, small_size, left, right, y, kWarning,
-                        "Ludger keeps all 3 weapons, but the one you leave out has no artes.", true);
-    } else {
-        y = centredLine(draw, small_size, left, right, y, kMuted,
-                        "Gear and artes: set them in the game's own menus afterwards (All Gear is on).", false);
+    const float card = std::max(cardHeight(model.pick(0)), cardHeight(model.pick(1)));
+    const float height = kPadTop + kTitleSize * 1.15f + kSubGap + kSubSize * 1.25f + kColumnsGap + card + kFootGap +
+                         kTestSize * 1.3f + 12.0f + 2.0f * kControlsSize * kControlsLine + kPadBottom;
+    const ImVec2 from(viewport->Pos.x + (viewport->Size.x - p.px(kPanelWidth)) * 0.5f,
+                      viewport->Pos.y + std::max(0.0f, (viewport->Size.y - p.px(height)) * 0.5f));
+    const ImVec2 to(from.x + p.px(kPanelWidth), from.y + p.px(height));
+    for (int i = 3; i >= 1; --i) {
+        // A soft gold glow around the panel.
+        const float grow = p.px(6.0f * static_cast<float>(i));
+        draw->AddRect(ImVec2(from.x - grow, from.y - grow), ImVec2(to.x + grow, to.y + grow),
+                      rgba(0xff, 0xb6, 0x2e, 0.07f), p.px(kPanelRounding) + grow, 0, p.px(6.0f));
     }
-    y += 2.0f * unit;
-    y = centredLine(draw, small_size, left, right, y, kMuted,
-                    "Each player uses their own controller. Up/down: row \xc2\xb7 left/right: change", false);
+    draw->AddRectFilled(from, to, kPanelBg, p.px(kPanelRounding));
+    draw->AddRect(from, to, kGold, p.px(kPanelRounding), 0, p.px(kPanelBorder));
+
+    const float left = from.x + p.px(kPadSide);
+    const float right = to.x - p.px(kPadSide);
+    float y = from.y + p.px(kPadTop);
+
+    // Title with wide letter spacing and a dark drop shadow.
+    constexpr const char* kTitleText = "LOCAL VS";
+    float title_width = 0.0f;
+    for (const char* c = kTitleText; *c != '\0'; ++c) {
+        const char glyph[2] = {*c, '\0'};
+        title_width += p.width(kTitleSize, glyph, true) + p.px(kTitleSpacing);
+    }
+    title_width -= p.px(kTitleSpacing);
+    float x = left + (right - left - title_width) * 0.5f;
+    for (const char* c = kTitleText; *c != '\0'; ++c) {
+        const char glyph[2] = {*c, '\0'};
+        p.text(kTitleSize, ImVec2(x, y + p.px(2.0f)), kTitleShadow, glyph, true);
+        p.text(kTitleSize, ImVec2(x, y), kTitle, glyph, true);
+        x += p.width(kTitleSize, glyph, true) + p.px(kTitleSpacing);
+    }
+    y += p.px(kTitleSize * 1.15f + kSubGap);
+    y = p.centred(kSubSize, left, right, y, kSub, "Pick your fighter. Best of 5.");
+    y += p.px(kColumnsGap);
+
     // The pad names are lower case ("circle"); the screen writes them like the game's own help line.
     const auto capitalised = [](std::string_view name) {
         std::string text(name);
         if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A');
         return text;
     };
+    const std::string back_name = capitalised(back);
+    const std::string cancel_hint = back_name + ": cancel";
+
+    const float gap = p.px(kColumnGap);
+    const float card_width = (right - left - gap) * 0.5f;
+    drawCard(p, model.pick(0), 0, ImVec2(left, y), card_width, card, cancel_hint);
+    drawCard(p, model.pick(1), 1, ImVec2(left + card_width + gap, y), card_width, card, cancel_hint);
+    y += p.px(card + kFootGap);
+
+    const int seconds = model.secondsLeft(LocalVsModel::Clock::now());
+    std::string headline;
+    ImU32 headline_color = kGold;
+    if (!status.empty()) {
+        headline = status;
+    } else if (seconds > 0) {
+        headline = std::format("Starting in {}...  {} cancels", seconds, back_name);
+        headline_color = kReady;
+    } else if (model.pick(0).character == kLudger || model.pick(1).character == kLudger) {
+        headline = "Ludger Unleashed is a test: if players can beat him, Ludger stays without limits.";
+    } else {
+        headline = "Gear and artes: set them in the game's own menus afterwards (All Gear is on).";
+        headline_color = kSub;
+    }
+    y = p.centred(kTestSize, left, right, y, headline_color, headline.c_str(), true, 1.3f);
+    y += p.px(12.0f);
+
+    y = p.centred(kControlsSize, left, right, y, kSub,
+                  "Each player uses their own controller. Up/down: row \xc2\xb7 left/right: change", false,
+                  kControlsLine);
     const std::string buttons =
             std::format("{}: next / ready \xc2\xb7 {}: back, or leave from the top row \xc2\xb7 F6 closes",
-                        capitalised(enter), capitalised(back));
-    centredLine(draw, small_size, left, right, y, kMuted, buttons.c_str(), false);
+                        capitalised(enter), back_name);
+    p.centred(kControlsSize, left, right, y, kSub, buttons.c_str(), false, kControlsLine);
 
     ImGui::End();
     ImGui::PopStyleColor();

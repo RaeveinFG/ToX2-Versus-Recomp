@@ -19,6 +19,7 @@
 #include "overlay/overlay_model.h"
 #include "render/present_overlay.h"
 #include "overlay/local_vs_model.h"
+#include "overlay/local_vs_screen.h"
 #include "render/vk_context.h"
 #include "render/vk_window.h"
 
@@ -101,6 +102,9 @@ private:
     std::optional<LocalVsModel> local_vs_;
     std::array<SelectInput, 2> local_vs_inputs_{};
     std::string local_vs_status_;
+    // Segoe UI from the system, rasterised large for the Local VS screen; null when not found (default font then).
+    LocalVsFonts local_vs_fonts_;
+    std::uint32_t lock_check_counter_ = 0;  // renderer thread only
     bool hud_focus_ = false;  // focus last given to ImGui from record(); renderer thread only  // F3 pressed; the
                               // renderer's thread toggles the 1v1
     std::atomic<bool> failed_{false};

@@ -493,6 +493,20 @@ LevelTable loadLocalVsLevels() {
 
 }  // namespace
 
+void enforceLocalVsLocks() {
+    if (!ludgerL1Lock()) return;
+    // Any L1 word that is not 0 is an arte a player assigned after the pick: empty them all again.
+    for (const auto& [offset, value] : ludgerL1ClearFields()) {
+        const auto word = readCharacterWords(kLudger, offset, 1);
+        if (word && (*word)[0] != value) {
+            if (writeCharacterFields(kLudger, ludgerL1ClearFields())) {
+                logInfo("LOCALVS: Balanced Ludger: L1 artes removed again");
+            }
+            return;
+        }
+    }
+}
+
 std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
     const std::optional<std::vector<std::uint32_t>> found = readPartyList();
     if (!found) return "Load a save first: the party list is not there yet.";
@@ -522,15 +536,22 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
             setCharacterExp(pick.character, *exp);
         }
     }
+    for (int player = 0; player < 2; ++player) {
+        const PlayerPick& pick = model.pick(player);
+        // Balanced Ludger keeps his three weapons, the arte button and the right stick, but nothing with L1 held.
+        if (pick.character != kLudger || pick.ludger_mode != LudgerMode::Balanced) continue;
+        if (!writeCharacterFields(kLudger, ludgerL1ClearFields())) return "Ludger's artes could not be written.";
+    }
+    const auto balanced = [&](int player) {
+        return model.pick(player).character == kLudger && model.pick(player).ludger_mode == LudgerMode::Balanced;
+    };
+    setLudgerL1Lock(balanced(0) || balanced(1));
     if (!allGearGiven()) giveAllGear();
     for (int player = 0; player < 2; ++player) {
         const PlayerPick& pick = model.pick(player);
-        std::string weapons;
-        if (pick.character == kLudger) {
-            const auto taken = pick.ludgerWeapons();
-            weapons = std::format(", weapons {} + {}", ludgerWeaponName(taken[0]), ludgerWeaponName(taken[1]));
-        }
-        logInfo("LOCALVS: P{} {} level {}{}", player + 1, characterName(pick.character), pick.level(), weapons);
+        const std::string version =
+                pick.character == kLudger ? std::format(", {}", ludgerModeName(pick.ludger_mode)) : "";
+        logInfo("LOCALVS: P{} {} level {}{}", player + 1, characterName(pick.character), pick.level(), version);
     }
     return std::nullopt;
 }
