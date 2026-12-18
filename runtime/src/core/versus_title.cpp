@@ -10,6 +10,8 @@
 
 #include "core/versus_title.h"
 
+#include <chrono>
+
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -173,6 +175,17 @@ bool isStorePrompt(const std::string& text) { return text.find("PlayStation") !=
 }  // namespace
 
 bool handleScriptNative(Tox2PpuContext* ctx, std::uint8_t* base, std::uint32_t index) {
+    // Research (TOX2_TRACE_NATIVES=1): logs each script native the first time it is called, and then again after
+    // 2 s without it, to find the natives a menu action runs.
+    static const bool trace = std::getenv("TOX2_TRACE_NATIVES") != nullptr;  // NOLINT(concurrency-mt-unsafe)
+    if (trace) {
+        static std::array<std::chrono::steady_clock::time_point, 4096> last{};
+        const auto now = std::chrono::steady_clock::now();
+        if (index < last.size()) {
+            if (now - last[index] > std::chrono::seconds(2)) logInfo("NATIVE: #{}", index);
+            last[index] = now;
+        }
+    }
     // The battle test runs here, where the field scripts call their natives every frame and where a scripted
     // battle calls #1141 itself; the native that brought us here then runs as usual.
     if (index != kStartBattle) {

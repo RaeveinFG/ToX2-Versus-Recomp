@@ -91,6 +91,9 @@ private:
     // The rules page before the character select: either pad changes the rows; Continue writes them to the match
     // settings, Back leaves Local VS. Returns true while the page is up.
     bool updateLocalVsRules();
+    // Presses the confirm button on the title (its cursor is back on Continue) once the Versus menu has closed, so
+    // the save loads without the player going through the title menu.
+    void updateTitleLoad();
     // Loads the portraits from the game install on a worker thread, then uploads them with `cmd` (outside any
     // rendering) and hands the texture to the panels. Renderer's thread only.
     void updateFaces(VkCommandBuffer cmd);
@@ -147,6 +150,8 @@ private:
     std::optional<std::chrono::steady_clock::time_point> set_decided_since_;
     // No rematch: the battle is left through its own menu (triangle, d-pad left, circle on P1's pad), tried twice.
     std::optional<std::chrono::steady_clock::time_point> flee_started_;
+    // Local VS from the Versus menu: the title's Continue is pressed for the players from this time on.
+    std::optional<std::chrono::steady_clock::time_point> title_load_started_;
     int flee_tries_ = 0;
     int flee_snaps_ = 3;  // research snapshots taken in this flee
     // Local VS rounds as in a fighting game: K.O., both back at their starts, ROUND n, FIGHT!; the pads are held

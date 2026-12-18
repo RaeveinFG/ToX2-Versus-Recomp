@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <system_error>
 #include <optional>
 
@@ -66,6 +67,24 @@ void recordVkResult(VkResult result) {
     if (result >= VK_SUCCESS) return;
     VkResult expected = VK_SUCCESS;
     g_first_vk_error.compare_exchange_strong(expected, result);
+}
+
+// The save Local VS loads by itself (its directory name, "BLJS10188_SAVE1_003"), kept next to the executable.
+constexpr const char* kLocalVsSaveFile = "localvs-save.txt";
+
+std::string readLocalVsSave() {
+    std::ifstream file(kLocalVsSaveFile);
+    std::string name;
+    std::getline(file, name);
+    while (!name.empty() && (name.back() == '\r' || name.back() == ' ')) name.pop_back();
+    return name;
+}
+
+void writeLocalVsSave(const std::string& name) {
+    if (name.empty() || name == readLocalVsSave()) return;
+    std::ofstream file(kLocalVsSaveFile, std::ios::trunc);
+    file << name << '\n';
+    logInfo("VERSUS: Local VS will load '{}' from now on ({})", name, kLocalVsSaveFile);
 }
 
 // The rules page's starting values: the match settings as they are now, and the Rounds Local VS last played.
@@ -188,9 +207,12 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
 PresentOverlayRequests DebugOverlay::onFlip(const PresentFrameInfo& info) {
     // About four times a second at 60 fps: a shortcut assigned in the menu is gone before a battle can use it.
     if (++lock_check_counter_ % 15u == 0u) enforceLocalVsLocks();
+    // Here and not in record(): the overlay draws nothing at the title, so record() does not run there.
+    updateTitleLoad();
     // Local VS picked in the Versus menu: open the screen once a save has loaded.
     if (local_vs_after_load_ && saveLoadCount() != *local_vs_after_load_) {
         local_vs_after_load_.reset();
+        writeLocalVsSave(lastListLoadPick());
         if (!localVsOpen() && versusMode()) {
             local_vs_open_.store(true, std::memory_order_relaxed);
             local_vs_toggle_.store(true, std::memory_order_relaxed);
@@ -546,6 +568,24 @@ const char* DebugOverlay::roundBanner() {
     return nullptr;
 }
 
+void DebugOverlay::updateTitleLoad() {
+    if (!title_load_started_) return;
+    using std::chrono::milliseconds;
+    const auto at = std::chrono::steady_clock::now() - *title_load_started_;
+    // Back from the Versus menu the title's cursor is on Continue again (seen 2026-12-18), so only the confirm button
+    // is pressed, held 150 ms, once the title takes input again.
+    const std::uint16_t confirm = dialogButtons().enter == PadButton::Circle ? 0x20 : 0x40;  // digital2
+    if (at >= milliseconds(2500) && at < milliseconds(2650)) {
+        setPadScript(0, confirm);
+    } else {
+        setPadScript(0, 0);
+    }
+    if (at >= milliseconds(2800)) {
+        title_load_started_.reset();
+        logInfo("VERSUS: title Continue pressed for Local VS");
+    }
+}
+
 void DebugOverlay::updateFlee() {
     if (!flee_started_) return;
     if (!versus_duel_) {
@@ -651,7 +691,15 @@ void DebugOverlay::updateVersusEntry() {
     }
     if (choice) {
         const bool local_vs = *choice == VersusEntryChoice::LocalVs;
-        if (local_vs) local_vs_after_load_ = saveLoadCount();
+        if (local_vs) {
+            local_vs_after_load_ = saveLoadCount();
+            // The save Local VS last loaded loads again without the list; the first time the list shows as usual.
+            const std::string remembered = readLocalVsSave();
+            setNextLoadPick(remembered);
+            title_load_started_ = std::chrono::steady_clock::now();
+            logInfo("VERSUS: loading {} for Local VS",
+                    remembered.empty() ? std::string("a save picked in the list") : std::format("'{}'", remembered));
+        }
         logInfo("VERSUS: menu -> {}", local_vs ? "Local VS (opens after the next save load)" : "back");
         answerVersusEntry();
         versus_entry_.reset();

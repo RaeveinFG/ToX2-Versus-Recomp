@@ -60,6 +60,13 @@ bool versusEntryRequested();
 // Closes the Versus menu; the game gets "not connected" and returns to the title. Any thread; ignored when no menu
 // is open.
 void answerVersusEntry();
+// Local VS without the save screen: the next cellSaveDataListLoad2 takes the save `dir_name` (for example
+// "BLJS10188_SAVE1_003") without showing the list or the confirmation. When no listed save has that name the list
+// shows as usual. One-shot; an empty name clears it. Any thread.
+void setNextLoadPick(std::string dir_name);
+// The directory name of the save the last ListLoad2 picked (by the player or by setNextLoadPick); empty before the
+// first. Any thread.
+std::string lastListLoadPick();
 
 // Forgets the dialog state. Intended for tests.
 void resetCellNetCtl();
