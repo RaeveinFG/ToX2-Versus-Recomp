@@ -201,6 +201,7 @@ function(tox2_runtime_add_core)
     runtime/src/hle/save_dialog_model.cpp
     runtime/src/hle/save_dialog_text.cpp
     runtime/src/hle/sce_np.cpp
+    runtime/src/hle/cell_net_ctl.cpp
     runtime/src/hle/sce_np_trophy.cpp
     runtime/src/hle/sys_prx_for_user.cpp
     runtime/src/hle/sys_prx_for_user_libc.cpp

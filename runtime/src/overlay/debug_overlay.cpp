@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "core/game_mode.h"
+#include "core/guest_dump.h"
 #include "core/log.h"
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
@@ -170,6 +171,14 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
 PresentOverlayRequests DebugOverlay::onFlip(const PresentFrameInfo& info) {
     // About four times a second at 60 fps: a shortcut assigned in the menu is gone before a battle can use it.
     if (++lock_check_counter_ % 15u == 0u) enforceLocalVsLocks();
+    // Local VS picked in the Versus menu: open the screen once a save has loaded.
+    if (local_vs_after_load_ && saveLoadCount() != *local_vs_after_load_) {
+        local_vs_after_load_.reset();
+        if (!localVsOpen() && versusMode()) {
+            local_vs_open_.store(true, std::memory_order_relaxed);
+            local_vs_toggle_.store(true, std::memory_order_relaxed);
+        }
+    }
     if (info.stats != nullptr) state_.frames.onFlip(*info.stats, FrameStatsHistory::Clock::now());
     state_.dumps = info.dumps;
     state_.last_dump = info.last_requested_dump;
@@ -328,6 +337,64 @@ void DebugOverlay::closeLocalVs() {
     setPadHeldByOverlay(false);
 }
 
+bool DebugOverlay::versusEntryOpen() { return versusEntryRequested(); }
+
+std::array<SelectSample, 2> DebugOverlay::sampleSelectPads() const {
+    const DialogButtons buttons = dialogButtons();
+    const auto bit = [](PadButton button) { return static_cast<PadButtons>(1u << static_cast<unsigned>(button)); };
+    std::array<SelectSample, 2> samples{};
+    for (std::uint32_t port = 0; port < 2; ++port) {
+        const PadPortState pad = pollHostPad(port);
+        if (!pad.connected) continue;
+        SelectSample& sample = samples[port];
+        const PadSample state = padSampleFromState(pad);
+        const auto held = [&](PadButton button) { return (state.buttons & bit(button)) != 0; };
+        const auto stick_x = static_cast<std::uint8_t>(pad.button[kPadButtonAnalogLeftX]);
+        sample.up = held(PadButton::Up) || state.left_y < DialogInput::kStickLow;
+        sample.down = held(PadButton::Down) || state.left_y > DialogInput::kStickHigh;
+        sample.left = held(PadButton::Left) || stick_x < DialogInput::kStickLow;
+        sample.right = held(PadButton::Right) || stick_x > DialogInput::kStickHigh;
+        sample.accept = held(buttons.enter);
+        sample.back = held(buttons.back);
+    }
+    return samples;
+}
+
+void DebugOverlay::updateVersusEntry() {
+    if (!versusEntryRequested()) {
+        if (versus_entry_) {
+            versus_entry_.reset();
+            setPadHeldByOverlay(false);
+        }
+        return;
+    }
+    if (!versus_entry_) {
+        versus_entry_.emplace();
+        versus_entry_inputs_ = {};  // the button that picked Download Shop acts only after a new press
+        setPadHeldByOverlay(true);
+    }
+    // Either pad drives the menu.
+    const std::array<SelectSample, 2> samples = sampleSelectPads();
+    std::optional<VersusEntryChoice> choice;
+    for (std::uint32_t port = 0; port < 2 && !choice; ++port) {
+        for (const SelectAction action : versus_entry_inputs_[port].update(samples[port], SelectInput::Clock::now())) {
+            choice = versus_entry_->apply(action);
+            if (choice) break;
+        }
+    }
+    if (choice) {
+        const bool local_vs = *choice == VersusEntryChoice::LocalVs;
+        if (local_vs) local_vs_after_load_ = saveLoadCount();
+        logInfo("VERSUS: menu -> {}", local_vs ? "Local VS (opens after the next save load)" : "back");
+        answerVersusEntry();
+        versus_entry_.reset();
+        setPadHeldByOverlay(false);
+        return;
+    }
+    const DialogButtons buttons = dialogButtons();
+    drawVersusEntryMenu(*versus_entry_, padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_);
+}
+
 void DebugOverlay::updateLocalVs() {
     if (local_vs_toggle_.exchange(false, std::memory_order_relaxed)) {
         if (local_vs_) {
@@ -346,23 +413,9 @@ void DebugOverlay::updateLocalVs() {
 
     // Each pad drives its own half: port 0 is P1, port 1 is P2 (--multi-pad order). The game sees neither while
     // the screen is up.
-    const DialogButtons buttons = dialogButtons();
-    const auto bit = [](PadButton button) { return static_cast<PadButtons>(1u << static_cast<unsigned>(button)); };
+    const std::array<SelectSample, 2> samples = sampleSelectPads();
     for (std::uint32_t port = 0; port < 2; ++port) {
-        const PadPortState pad = pollHostPad(port);
-        SelectSample sample;
-        if (pad.connected) {
-            const PadSample state = padSampleFromState(pad);
-            const auto held = [&](PadButton button) { return (state.buttons & bit(button)) != 0; };
-            const auto stick_x = static_cast<std::uint8_t>(pad.button[kPadButtonAnalogLeftX]);
-            sample.up = held(PadButton::Up) || state.left_y < DialogInput::kStickLow;
-            sample.down = held(PadButton::Down) || state.left_y > DialogInput::kStickHigh;
-            sample.left = held(PadButton::Left) || stick_x < DialogInput::kStickLow;
-            sample.right = held(PadButton::Right) || stick_x > DialogInput::kStickHigh;
-            sample.accept = held(buttons.enter);
-            sample.back = held(buttons.back);
-        }
-        for (const SelectAction action : local_vs_inputs_[port].update(sample, SelectInput::Clock::now())) {
+        for (const SelectAction action : local_vs_inputs_[port].update(samples[port], SelectInput::Clock::now())) {
             local_vs_->apply(static_cast<int>(port), action);
         }
     }
@@ -383,6 +436,7 @@ void DebugOverlay::updateLocalVs() {
             return;
         }
     }
+    const DialogButtons buttons = dialogButtons();
     drawLocalVsScreen(*local_vs_, local_vs_status_, padButtonName(buttons.enter), padButtonName(buttons.back),
                       local_vs_fonts_);
 }
@@ -453,6 +507,7 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
             logInfo("tox2: game mode: {} (start screen)", *picked == GameMode::Versus ? "Versus" : "Vanilla");
         }
     }
+    updateVersusEntry();
     updateLocalVs();
     if (visible()) drawOverlayWindow(state_, sources_);
     if (pvpVisible()) {

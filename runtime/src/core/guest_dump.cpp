@@ -685,7 +685,14 @@ bool savingBlocked() {
            g_max_ac_changed.load();
 }
 
+namespace {
+std::atomic<std::uint32_t> g_save_loads{0};
+}  // namespace
+
+std::uint32_t saveLoadCount() { return g_save_loads.load(); }
+
 void saveLoaded() {
+    g_save_loads.fetch_add(1);
     if (g_pvp_characters.load()) return;  // a load while on is caught by the level and weapon check when switching off
     g_records_unrestored.store(false);
     g_ludger_l1_lock.store(false);  // the loaded Ludger is the save's own

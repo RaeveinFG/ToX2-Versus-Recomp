@@ -213,12 +213,34 @@ void ludgerL1Cleared() {
 
 }  // namespace
 
+void versusEntrySkipsOnline() {
+    tox2::VersusEntryMenu menu;
+    CHECK(menu.row() == tox2::VersusEntryRow::LocalVs);
+    CHECK(!menu.apply(tox2::SelectAction::Down));
+    CHECK(menu.row() == tox2::VersusEntryRow::Back);  // Online is not available
+    CHECK(!menu.apply(tox2::SelectAction::Down));
+    CHECK(menu.row() == tox2::VersusEntryRow::LocalVs);  // wraps
+    CHECK(!menu.apply(tox2::SelectAction::Up));
+    CHECK(menu.row() == tox2::VersusEntryRow::Back);
+}
+
+void versusEntryChoices() {
+    tox2::VersusEntryMenu menu;
+    CHECK(menu.apply(tox2::SelectAction::Accept) == tox2::VersusEntryChoice::LocalVs);
+    CHECK(menu.apply(tox2::SelectAction::Back) == tox2::VersusEntryChoice::Back);
+    menu.apply(tox2::SelectAction::Down);
+    CHECK(menu.apply(tox2::SelectAction::Accept) == tox2::VersusEntryChoice::Back);
+    CHECK(!menu.apply(tox2::SelectAction::Left));
+}
+
 int main() {
     startsOnDifferentCharacters();
     characterSkipsTheOtherPlayers();
     variantRowOnlyForLudger();
     ludgerVariantCycles();
     levelCycles();
+    versusEntrySkipsOnline();
+    versusEntryChoices();
     bothReadyConfirms();
     backFromTopRowCancels();
     inputActsOncePerPressAndRepeats();

@@ -228,7 +228,10 @@ void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std
     } else if (seconds > 0) {
         headline = std::format("Starting in {}...  {} cancels", seconds, back_name);
         headline_color = kReady;
-    } else if (model.pick(0).character == kLudger || model.pick(1).character == kLudger) {
+    } else if (std::ranges::any_of(std::array{0, 1}, [&model](int player) {
+                   return model.pick(player).character == kLudger &&
+                          model.pick(player).ludger_mode == LudgerMode::Unleashed;
+               })) {
         headline = "Ludger Unleashed is a test: if players can beat him, Ludger stays without limits.";
     } else {
         headline = "Gear and artes: set them in the game's own menus afterwards (All Gear is on).";
@@ -244,6 +247,73 @@ void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std
             std::format("{}: next / ready \xc2\xb7 {}: back, or leave from the top row \xc2\xb7 F6 closes",
                         capitalised(enter), back_name);
     p.centred(kControlsSize, left, right, y, kSub, buttons.c_str(), false, kControlsLine);
+
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+}
+
+void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, std::string_view back,
+                         const LocalVsFonts& fonts) {
+    constexpr float kMenuWidth = 760.0f;
+    constexpr float kItemSize = 40.0f, kItemPadY = 14.0f, kItemGap = 10.0f, kHintSize = 23.0f;
+    struct Item {
+        VersusEntryRow row;
+        const char* label;
+        const char* note;
+    };
+    constexpr std::array<Item, kVersusEntryRowCount> kItems = {{
+            {VersusEntryRow::LocalVs, "Local VS", "Two players, one PC. Load a save next: the screen opens."},
+            {VersusEntryRow::Online, "Online", "Coming soon."},
+            {VersusEntryRow::Back, "Back", "Return to the title."},
+    }};
+
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float scale = std::min(viewport->Size.y / kLayoutHeight, viewport->Size.x / (kMenuWidth + 2.0f * kPadSide));
+    ImGui::SetNextWindowPos(viewport->Pos);
+    ImGui::SetNextWindowSize(viewport->Size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.043f, 0.02f, 0.114f, 0.75f));
+    ImGui::Begin("##versusentry", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoInputs);
+    const Painter p(ImGui::GetWindowDrawList(), fonts, scale);
+    ImDrawList* draw = p.draw();
+
+    const float item = kItemSize * 1.25f + kHintSize * 1.3f + 2.0f * kItemPadY;
+    const float height = kPadTop + kTitleSize * 1.15f + kColumnsGap +
+                         static_cast<float>(kItems.size()) * (item + kItemGap) + kFootGap + kControlsSize * 1.5f +
+                         kPadBottom;
+    const ImVec2 from(viewport->Pos.x + (viewport->Size.x - p.px(kMenuWidth)) * 0.5f,
+                      viewport->Pos.y + std::max(0.0f, (viewport->Size.y - p.px(height)) * 0.5f));
+    const ImVec2 to(from.x + p.px(kMenuWidth), from.y + p.px(height));
+    draw->AddRectFilled(from, to, kPanelBg, p.px(kPanelRounding));
+    draw->AddRect(from, to, kGold, p.px(kPanelRounding), 0, p.px(kPanelBorder));
+
+    const float left = from.x + p.px(kPadSide);
+    const float right = to.x - p.px(kPadSide);
+    float y = from.y + p.px(kPadTop);
+    p.centred(kTitleSize, left, right + p.px(3.0f), y + p.px(2.0f), kTitleShadow, "VERSUS", true);
+    y = p.centred(kTitleSize, left, right, y, kTitle, "VERSUS", true, 1.15f) + p.px(kColumnsGap);
+
+    for (const Item& entry : kItems) {
+        const bool selected = menu.row() == entry.row;
+        const bool available = VersusEntryMenu::available(entry.row);
+        const ImVec2 box_from(left, y);
+        const ImVec2 box_to(right, y + p.px(item));
+        if (selected) {
+            draw->AddRectFilled(box_from, box_to, kSelectedBg, p.px(kCardRounding));
+            draw->AddRect(box_from, box_to, kGold, p.px(kCardRounding), 0, p.px(kCardBorder));
+        }
+        const ImU32 color = available ? (selected ? kTitle : kSub) : rgba(0x8a, 0x80, 0xa8);
+        float line = p.centred(kItemSize, left, right, y + p.px(kItemPadY), color, entry.label, true);
+        p.centred(kHintSize, left, right, line, available ? kNote : rgba(0x8a, 0x80, 0xa8), entry.note);
+        y += p.px(item + kItemGap);
+    }
+    y += p.px(kFootGap - kItemGap);
+    const std::string controls = std::string(enter) + ": select   " + std::string(back) + ": back";
+    p.centred(kControlsSize, left, right, y, kKey, controls.c_str());
 
     ImGui::End();
     ImGui::PopStyleColor();

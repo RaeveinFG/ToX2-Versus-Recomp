@@ -257,4 +257,23 @@ LevelFields ludgerL1ClearFields() {
     return fields;
 }
 
+std::optional<VersusEntryChoice> VersusEntryMenu::apply(SelectAction action) {
+    const auto step = [this](int delta) {
+        auto index = static_cast<int>(row_);
+        do {
+            index = (index + delta + static_cast<int>(kVersusEntryRowCount)) % static_cast<int>(kVersusEntryRowCount);
+        } while (!available(static_cast<VersusEntryRow>(index)));
+        row_ = static_cast<VersusEntryRow>(index);
+    };
+    switch (action) {
+        case SelectAction::Up: step(-1); break;
+        case SelectAction::Down: step(1); break;
+        case SelectAction::Accept:
+            return row_ == VersusEntryRow::LocalVs ? VersusEntryChoice::LocalVs : VersusEntryChoice::Back;
+        case SelectAction::Back: return VersusEntryChoice::Back;
+        default: break;
+    }
+    return std::nullopt;
+}
+
 }  // namespace tox2

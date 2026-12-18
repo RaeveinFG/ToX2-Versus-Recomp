@@ -58,7 +58,11 @@ public:
     bool pvpVisible() const { return pvp_visible_.load(std::memory_order_relaxed); }
     void setPvpVisible(bool visible);
     // Either window or the start screen is up, so the overlay draws and takes input.
-    bool anyVisible() const { return visible() || pvpVisible() || gameModeOpen() || localVsOpen(); }
+    bool anyVisible() const {
+        return visible() || pvpVisible() || gameModeOpen() || localVsOpen() || versusEntryOpen();
+    }
+    // The game waits on the Versus menu (the title's Download Shop in Versus).
+    static bool versusEntryOpen();
     bool localVsOpen() const { return local_vs_open_.load(std::memory_order_relaxed); }
     // The F5 PvP HUD. It only shows text, so it draws without taking input and the battle keeps the controls.
     bool hudVisible() const { return hud_visible_.load(std::memory_order_relaxed); }
@@ -83,6 +87,10 @@ private:
     // The Local VS screen, once per frame between NewFrame and Render: F6, both pads, drawing and applying.
     void updateLocalVs();
     void closeLocalVs();
+    // The Versus menu, once per frame like updateLocalVs.
+    void updateVersusEntry();
+    // Reads both pads into the select inputs' samples.
+    std::array<SelectSample, 2> sampleSelectPads() const;
 
     VkContext& context_;
     OverlaySources sources_;
@@ -102,6 +110,10 @@ private:
     std::optional<LocalVsModel> local_vs_;
     std::array<SelectInput, 2> local_vs_inputs_{};
     std::string local_vs_status_;
+    std::optional<VersusEntryMenu> versus_entry_;
+    std::array<SelectInput, 2> versus_entry_inputs_{};
+    // Save count when Local VS was picked in the Versus menu: the next load opens the Local VS screen.
+    std::optional<std::uint32_t> local_vs_after_load_;  // renderer thread only
     // Segoe UI from the system, rasterised large for the Local VS screen; null when not found (default font then).
     LocalVsFonts local_vs_fonts_;
     std::uint32_t lock_check_counter_ = 0;  // renderer thread only

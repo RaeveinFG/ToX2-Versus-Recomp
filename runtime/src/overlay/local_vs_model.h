@@ -88,6 +88,22 @@ private:
 };
 
 // What one pad holds this frame, already reduced to the select's six inputs (d-pad or left stick, Cross, Circle).
+// The Versus menu that replaces the title's Download Shop: Local VS, Online (not available yet) and Back.
+enum class VersusEntryRow : std::uint8_t { LocalVs, Online, Back };
+inline constexpr std::size_t kVersusEntryRowCount = 3;
+enum class VersusEntryChoice : std::uint8_t { LocalVs, Back };
+
+class VersusEntryMenu {
+public:
+    // Up/Down move between the rows that can be picked (Online is skipped); Accept picks the row, Back leaves.
+    std::optional<VersusEntryChoice> apply(SelectAction action);
+    VersusEntryRow row() const { return row_; }
+    static bool available(VersusEntryRow row) { return row != VersusEntryRow::Online; }
+
+private:
+    VersusEntryRow row_ = VersusEntryRow::LocalVs;
+};
+
 struct SelectSample {
     bool up = false, down = false, left = false, right = false;
     bool accept = false, back = false;

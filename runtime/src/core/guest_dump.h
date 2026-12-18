@@ -126,5 +126,7 @@ bool takeMaxAcForgotten();
 bool savingBlocked();
 // Called when the game loads a save: memory holds that save's own characters and items again.
 void saveLoaded();
+// How many saves the game has loaded in this run.
+std::uint32_t saveLoadCount();
 
 }  // namespace tox2

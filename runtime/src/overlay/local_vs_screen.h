@@ -21,4 +21,9 @@ struct LocalVsFonts {
 void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std::string_view enter,
                        std::string_view back, const LocalVsFonts& fonts);
 
+// The Versus menu that replaces the Download Shop (Local VS, Online greyed out, Back), drawn like the Local VS
+// screen. Between ImGui::NewFrame and ImGui::Render.
+void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, std::string_view back,
+                         const LocalVsFonts& fonts);
+
 }  // namespace tox2

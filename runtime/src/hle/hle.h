@@ -50,6 +50,20 @@ std::span<const HleEntry> cellRtcHandlers();
 // cellRtcConvertUtcToLocalTime adds; nullopt restores the host time zone. Intended for tests.
 void setRtcLocalOffsetMinutes(std::optional<std::int32_t> minutes);
 
+// Handlers of the cellNetCtl imports: Init, Term and the network start dialog, which the title's Download Shop
+// entry opens. In Versus the dialog is the Versus menu.
+std::span<const HleEntry> cellNetCtlHandlers();
+
+// True while the game waits on the network start dialog in Versus: the overlay shows the Versus menu.
+bool versusEntryRequested();
+
+// Closes the Versus menu; the game gets "not connected" and returns to the title. Any thread; ignored when no menu
+// is open.
+void answerVersusEntry();
+
+// Forgets the dialog state. Intended for tests.
+void resetCellNetCtl();
+
 // Handlers of the sceNp module.
 std::span<const HleEntry> sceNpHandlers();
 
