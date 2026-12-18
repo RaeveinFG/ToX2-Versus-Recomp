@@ -181,6 +181,9 @@ bool setPadBackend(std::string_view name);
 // does not act in the game. Under the kernel lock.
 void setPadIntercepted(bool intercepted);
 bool padIntercepted();
+// The same hold for an overlay screen that reads both pads itself (Local VS): while on, the game sees no input, and
+// when it ends the release phase above applies. Any thread (atomic); the guest's next cellPadGetData picks it up.
+void setPadHeldByOverlay(bool held);
 
 // The provider's state of `port` without touching what the game was told (no change detection, no
 // connect/assign flags). For system dialogs that read the host pad directly. Under the kernel lock.

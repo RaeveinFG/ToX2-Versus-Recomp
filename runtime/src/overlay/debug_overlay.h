@@ -1,5 +1,11 @@
 #pragma once
 
+#include <string>
+
+#include <optional>
+
+#include <array>
+
 // The in-window debug overlay: Dear ImGui drawn over the presented swapchain image. Its context is used only
 // under ImGuiContextScope (imgui_context.h), which also serialises it with other overlays' contexts. The window
 // thread feeds it input from the window procedure; the renderer's thread builds the frame and records its draw
@@ -12,6 +18,7 @@
 #include "core/game_mode.h"
 #include "overlay/overlay_model.h"
 #include "render/present_overlay.h"
+#include "overlay/local_vs_model.h"
 #include "render/vk_context.h"
 #include "render/vk_window.h"
 
@@ -24,6 +31,8 @@ inline constexpr std::uint32_t kPvpWindowToggleScanCode =
         0x3C;  // F2: the PvP window (Versus) or the trainer (Vanilla), apart from the F1 one
 inline constexpr std::uint32_t kPvpMatchToggleScanCode = 0x3D;  // F3: starts or ends the 1v1 match, opens the HUD
 inline constexpr std::uint32_t kPvpHudToggleScanCode = 0x3F;    // F5: the PvP HUD (FPS, who is hostile)
+// F6: the Local VS character select (Versus only), until the title menu's Download Shop entry opens it.
+inline constexpr std::uint32_t kLocalVsToggleScanCode = 0x40;
 
 class DebugOverlay final : public PresentOverlay {
 public:
@@ -48,7 +57,8 @@ public:
     bool pvpVisible() const { return pvp_visible_.load(std::memory_order_relaxed); }
     void setPvpVisible(bool visible);
     // Either window or the start screen is up, so the overlay draws and takes input.
-    bool anyVisible() const { return visible() || pvpVisible() || gameModeOpen(); }
+    bool anyVisible() const { return visible() || pvpVisible() || gameModeOpen() || localVsOpen(); }
+    bool localVsOpen() const { return local_vs_open_.load(std::memory_order_relaxed); }
     // The F5 PvP HUD. It only shows text, so it draws without taking input and the battle keeps the controls.
     bool hudVisible() const { return hud_visible_.load(std::memory_order_relaxed); }
     // Initialisation failed; the overlay stays off for the rest of the run.
@@ -69,6 +79,9 @@ private:
     const char* setUpContext();
     // Sends ImGui the focus event for a change of anyVisible().
     void focusChanged(bool any_visible);
+    // The Local VS screen, once per frame between NewFrame and Render: F6, both pads, drawing and applying.
+    void updateLocalVs();
+    void closeLocalVs();
 
     VkContext& context_;
     OverlaySources sources_;
@@ -82,8 +95,14 @@ private:
     std::atomic<int> start_move_{0};
     std::atomic<bool> start_confirm_{false};
     int start_highlight_ = 0;  // renderer's thread
-    bool hud_focus_ = false;   // focus last given to ImGui from record(); renderer thread only  // F3 pressed; the
-                               // renderer's thread toggles the 1v1
+    // Local VS: F6 from the window thread asks to open or close; the renderer's thread owns the rest.
+    std::atomic<bool> local_vs_toggle_{false};
+    std::atomic<bool> local_vs_open_{false};
+    std::optional<LocalVsModel> local_vs_;
+    std::array<SelectInput, 2> local_vs_inputs_{};
+    std::string local_vs_status_;
+    bool hud_focus_ = false;  // focus last given to ImGui from record(); renderer thread only  // F3 pressed; the
+                              // renderer's thread toggles the 1v1
     std::atomic<bool> failed_{false};
     std::atomic<bool> initialized_{false};  // set and cleared under imguiMutex(); true once the backends are up
     std::atomic<void*> native_window_{nullptr};

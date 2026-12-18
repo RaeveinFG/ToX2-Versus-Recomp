@@ -1,5 +1,9 @@
 #pragma once
 
+#include <optional>
+#include <string>
+
+#include "overlay/local_vs_model.h"
 #include "overlay/overlay_model.h"
 
 namespace tox2 {
@@ -17,6 +21,9 @@ void drawTrainerWindow();
 void drawPvpHud(const OverlayState& state);
 // F3: starts the 1v1 match as the PvP window's button does (in battle only), or ends a running one.
 void togglePvpMatch();
+// Local VS: puts P1's character in party position 1 and P2's in position 2 (trading places with whoever held
+// them), raises both to the picked level and gives All Gear. Returns the reason when it could not, or nothing.
+std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model);
 // True once after a 1v1 started, so the overlay can open the HUD with it.
 bool takePvpHudWanted();
 

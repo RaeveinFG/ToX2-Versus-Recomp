@@ -115,8 +115,9 @@ struct PadModule {
     std::uint32_t max_connect = 0;  // 0: not initialised
     std::array<Port, kMaxPorts> ports;
     std::unique_ptr<PadProvider> provider;
-    bool intercepted = false;  // a system dialog has the pad
-    bool releasing = false;    // interception ended, a watched button may still be held
+    bool intercepted = false;   // a system dialog has the pad
+    bool releasing = false;     // interception ended, a watched button may still be held
+    bool overlay_held = false;  // the last value of g_overlay_holds_pad this file acted on
 };
 
 PadModule g_pad;
@@ -220,6 +221,8 @@ void padSetPortSetting(Tox2PpuContext* ctx, std::uint8_t*) {
 
 // Boot gate, see openPadBootGate(). The first-poll time is only touched by cellPadGetData's thread.
 std::atomic<bool> g_boot_gate_open{false};
+// Set from the overlay's thread; the guest thread folds it into g_pad in padGetData.
+std::atomic<bool> g_overlay_holds_pad{false};
 std::chrono::steady_clock::time_point g_boot_gate_first_poll{};
 constexpr std::chrono::seconds kBootGateTimeout{30};
 
@@ -254,7 +257,11 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
             state = neutralPadState();
         }
     }
-    if (g_pad.intercepted) {
+    if (const bool held = g_overlay_holds_pad.load(); held != g_pad.overlay_held) {
+        g_pad.overlay_held = held;
+        if (!held) g_pad.releasing = true;
+    }
+    if (g_pad.intercepted || g_pad.overlay_held) {
         tox2Write32(base, data, kLenNoChange);
         ctx->gpr[3] = kCellOk;
         return;
@@ -434,8 +441,13 @@ void setPadIntercepted(bool intercepted) {
 
 bool padIntercepted() { return g_pad.intercepted; }
 
+void setPadHeldByOverlay(bool held) { g_overlay_holds_pad.store(held); }
+
 PadPortState pollHostPad(std::uint32_t port) { return provider().poll(port); }
 
-void resetCellPad() { g_pad = {}; }
+void resetCellPad() {
+    g_pad = {};
+    g_overlay_holds_pad.store(false);
+}
 
 }  // namespace tox2

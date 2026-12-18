@@ -10,6 +10,7 @@
 #include "imgui_impl_vulkan.h"
 #include "overlay/imgui_context.h"
 #include "overlay/overlay_panels.h"
+#include "overlay/local_vs_screen.h"
 #include "overlay/start_screen.h"
 #include "hle/hle.h"
 #include "hle/save_dialog_model.h"
@@ -105,6 +106,16 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
         if (key->down && !key->repeat) {
             match_toggle_.store(true, std::memory_order_relaxed);
             hud_visible_.store(true, std::memory_order_relaxed);
+        }
+        route.withhold_key = true;
+        return route;
+    }
+    if (key && key->scan_code == kLocalVsToggleScanCode && versusMode()) {
+        // Opening has to mark the screen open here: the renderer draws (and so reads the toggle) only while
+        // something is visible.
+        if (key->down && !key->repeat) {
+            local_vs_open_.store(true, std::memory_order_relaxed);
+            local_vs_toggle_.store(true, std::memory_order_relaxed);
         }
         route.withhold_key = true;
         return route;
@@ -282,6 +293,69 @@ const char* DebugOverlay::setUpContext() {
     return nullptr;
 }
 
+void DebugOverlay::closeLocalVs() {
+    local_vs_.reset();
+    local_vs_open_.store(false, std::memory_order_relaxed);
+    setPadHeldByOverlay(false);
+}
+
+void DebugOverlay::updateLocalVs() {
+    if (local_vs_toggle_.exchange(false, std::memory_order_relaxed)) {
+        if (local_vs_) {
+            closeLocalVs();
+        } else if (versusMode()) {
+            local_vs_.emplace();
+            local_vs_inputs_ = {};  // buttons still down from the game act only after a new press
+            local_vs_status_.clear();
+            local_vs_open_.store(true, std::memory_order_relaxed);
+            setPadHeldByOverlay(true);
+        } else {
+            local_vs_open_.store(false, std::memory_order_relaxed);
+        }
+    }
+    if (!local_vs_) return;
+
+    // Each pad drives its own half: port 0 is P1, port 1 is P2 (--multi-pad order). The game sees neither while
+    // the screen is up.
+    const DialogButtons buttons = dialogButtons();
+    const auto bit = [](PadButton button) { return static_cast<PadButtons>(1u << static_cast<unsigned>(button)); };
+    for (std::uint32_t port = 0; port < 2; ++port) {
+        const PadPortState pad = pollHostPad(port);
+        SelectSample sample;
+        if (pad.connected) {
+            const PadSample state = padSampleFromState(pad);
+            const auto held = [&](PadButton button) { return (state.buttons & bit(button)) != 0; };
+            const auto stick_x = static_cast<std::uint8_t>(pad.button[kPadButtonAnalogLeftX]);
+            sample.up = held(PadButton::Up) || state.left_y < DialogInput::kStickLow;
+            sample.down = held(PadButton::Down) || state.left_y > DialogInput::kStickHigh;
+            sample.left = held(PadButton::Left) || stick_x < DialogInput::kStickLow;
+            sample.right = held(PadButton::Right) || stick_x > DialogInput::kStickHigh;
+            sample.accept = held(buttons.enter);
+            sample.back = held(buttons.back);
+        }
+        for (const SelectAction action : local_vs_inputs_[port].update(sample, SelectInput::Clock::now())) {
+            local_vs_->apply(static_cast<int>(port), action);
+        }
+    }
+
+    if (local_vs_->cancelled()) {
+        logInfo("LOCALVS: left without picking");
+        closeLocalVs();
+        return;
+    }
+    if (local_vs_->confirmed()) {
+        if (const std::optional<std::string> error = applyLocalVsPicks(*local_vs_)) {
+            // Keep the picks; both players stay on the screen, no longer ready, and can try again.
+            local_vs_status_ = *error;
+            local_vs_->unready();
+        } else {
+            closeLocalVs();
+            return;
+        }
+    }
+    drawLocalVsScreen(*local_vs_, local_vs_status_, padButtonName(buttons.enter), padButtonName(buttons.back));
+}
+
 void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) {
     if (failed()) return;
     if (!initialized_.load(std::memory_order_acquire)) {
@@ -348,6 +422,7 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
             logInfo("tox2: game mode: {} (start screen)", *picked == GameMode::Versus ? "Versus" : "Vanilla");
         }
     }
+    updateLocalVs();
     if (visible()) drawOverlayWindow(state_, sources_);
     if (pvpVisible()) {
         if (versusMode()) {

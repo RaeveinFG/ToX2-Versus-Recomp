@@ -471,6 +471,45 @@ bool drawPartyPickers(bool allow_twice) {
     return true;
 }
 
+}  // namespace
+
+std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
+    const std::optional<std::vector<std::uint32_t>> found = readPartyList();
+    if (!found) return "Load a save first: the party list is not there yet.";
+    std::vector<std::uint32_t> list = *found;
+    for (std::uint32_t position = 0; position < 2; ++position) {
+        const std::uint32_t character = model.pick(static_cast<int>(position)).character;
+        const auto other = std::find(list.begin(), list.end(), character);
+        if (other != list.end()) *other = list[position];
+        list[position] = character;
+    }
+    for (std::uint32_t position = 0; position < list.size(); ++position) {
+        if (list[position] != (*found)[position] && !writePartyMember(position, list[position])) {
+            return "The party list could not be written.";
+        }
+    }
+    for (int player = 0; player < 2; ++player) {
+        const PlayerPick& pick = model.pick(player);
+        // Only raises EXP; the game's own level-up sets the stats after the next battle.
+        if (const std::optional<std::uint32_t> exp = pvpLevelExp(pick.character, pick.level())) {
+            setCharacterExp(pick.character, *exp);
+        }
+    }
+    if (!allGearGiven()) giveAllGear();
+    for (int player = 0; player < 2; ++player) {
+        const PlayerPick& pick = model.pick(player);
+        std::string weapons;
+        if (pick.character == kLudger) {
+            const auto taken = pick.ludgerWeapons();
+            weapons = std::format(", weapons {} + {}", ludgerWeaponName(taken[0]), ludgerWeaponName(taken[1]));
+        }
+        logInfo("LOCALVS: P{} {} level {}{}", player + 1, characterName(pick.character), pick.level(), weapons);
+    }
+    return std::nullopt;
+}
+
+namespace {
+
 // The party pickers as rows of the themed menus: "Position N" and a picker per battle position.
 void drawPartyRows() {
     const std::optional<std::vector<std::uint32_t>> list = readPartyList();
