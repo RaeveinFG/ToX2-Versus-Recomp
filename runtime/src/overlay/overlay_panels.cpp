@@ -763,6 +763,58 @@ public:
     bool sideline() const override { return pvpSideline(); }
     void setSideline(bool sideline) override { setPvpSideline(sideline); }
     void drawRules(const pvp::Theme& theme) override {
+        // Training: the opponent's behaviour and the position reset (also on F7).
+        if (pvpTraining()) {
+            pvp::rowLabel("Opponent");
+            constexpr std::array<std::pair<std::uint32_t, const char*>, 3> kBehaviours{
+                    {{kTrainingStand, "Stand##training"},
+                     {kTrainingGuard, "Guard##training"},
+                     {kTrainingCpu, "CPU##training"}}};
+            for (std::size_t i = 0; i < kBehaviours.size(); ++i) {
+                if (i != 0) ImGui::SameLine();
+                const auto& [behaviour, label] = kBehaviours[i];
+                if (pvp::choice(theme, label, pvpTrainingBehaviour() == behaviour)) setPvpTrainingBehaviour(behaviour);
+            }
+            pvp::rowLabel("Recover HP");
+            constexpr std::array<std::pair<std::uint32_t, const char*>, 3> kRecover{
+                    {{kRecoverOpponent, "Opponent##recover"},
+                     {kRecoverBoth, "Both##recover"},
+                     {kRecoverOff, "Off##recover"}}};
+            for (std::size_t i = 0; i < kRecover.size(); ++i) {
+                if (i != 0) ImGui::SameLine();
+                const auto& [recover, label] = kRecover[i];
+                if (pvp::choice(theme, label, pvpTrainingRecover() == recover)) setPvpTrainingRecover(recover);
+            }
+            // The Versus rules, which the training setup page leaves to this window.
+            pvp::rowLabel("Even Stats");
+            if (pvp::toggle(theme, "trainingstats", pvpEvenStats())) setPvpEvenStats(!pvpEvenStats());
+            pvp::rowLabel("HP");
+            for (std::size_t i = 0; i < kLocalVsHpLimits.size(); ++i) {
+                if (i != 0) ImGui::SameLine();
+                const std::uint32_t limit = kLocalVsHpLimits[i];
+                const std::string label =
+                        limit == 0 ? std::string("Full##traininghp") : std::format("{}##traininghp", limit);
+                if (pvp::choice(theme, label.c_str(), pvpHpLimit() == limit)) setPvpHpLimit(limit);
+            }
+            pvp::rowLabel("Damage");
+            for (std::size_t i = 0; i < kLocalVsDamagePercents.size(); ++i) {
+                if (i != 0) ImGui::SameLine();
+                const std::uint32_t percent = kLocalVsDamagePercents[i];
+                const std::string label = std::format("{}%##trainingdamage", percent);
+                if (pvp::choice(theme, label.c_str(), pvpDamagePercent() == percent)) setPvpDamagePercent(percent);
+            }
+            pvp::rowLabel("Infinite TP");
+            if (pvp::toggle(theme, "trainingtp", pvpInfiniteTp())) setPvpInfiniteTp(!pvpInfiniteTp());
+            pvp::rowLabel("AC Limit");
+            if (pvp::toggle(theme, "trainingac", pvpAcLimit())) setPvpAcLimit(!pvpAcLimit());
+            // The same as F7: both back at their starts, revived and refilled.
+            pvp::rowLabel("Positions");
+            if (pvp::choice(theme, "Reset (F7)##training", false)) {
+                requestPvpPlaceBoth();
+                requestPvpRoundReset();
+                logInfo("TRAINING: F2 window -> both back at their starts");
+            }
+        }
         // Everyone fights with the characters from pvp-characters.bin; the save's own come back when switched off.
         static bool characters_failed = false;
         pvp::rowLabel("PvP Characters");
@@ -1454,7 +1506,7 @@ void drawVersusTopBar(bool declined) {
         const std::uint32_t round = std::min<std::uint32_t>(pvpScore(0) + pvpScore(1), 9u);
         text(14.0f * u, ImVec2(mid, emblem.y - 16.0f * u), ImGui::GetColorU32(rgb(kCyanText)), "ROUND", 0.5f);
         text(34.0f * u, ImVec2(mid, emblem.y + 14.0f * u), ImGui::GetColorU32(rgb(0xe0f2fe)), kRoman[round], 0.5f);
-        if (pvpRounds()) {
+        if (pvpRounds() && !pvpTraining()) {  // training keeps no score
             const std::uint32_t to_win = pvpRoundsToWin();
             for (int player = 0; player < 2; player++) {
                 for (std::uint32_t i = 0; i < to_win; i++) {

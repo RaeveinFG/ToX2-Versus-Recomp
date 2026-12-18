@@ -170,7 +170,9 @@ void drawCard(const Painter& p, const PlayerPick& pick, const WeaponOption* weap
 
 void drawLocalVsScreen(const LocalVsModel& model, std::uint32_t rounds_to_win, const std::string& status,
                        std::string_view enter, std::string_view back, const LocalVsFonts& fonts) {
-    const std::string rounds_line = std::format("Pick your fighter. Best of {}.", rounds_to_win * 2 - 1);
+    const std::string rounds_line = rounds_to_win == 0
+                                            ? std::string("Training: pick your fighter, then the opponent.")
+                                            : std::format("Pick your fighter. Best of {}.", rounds_to_win * 2 - 1);
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     // Fit the 1240 px panel into narrow windows too.
     const float scale = std::min(viewport->Size.y / kLayoutHeight, viewport->Size.x / (kPanelWidth + 2.0f * kPadSide));
@@ -272,8 +274,18 @@ void drawLocalVsScreen(const LocalVsModel& model, std::uint32_t rounds_to_win, c
     ImGui::PopStyleVar(2);
 }
 
-void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::string_view back,
-                      const LocalVsFonts& fonts) {
+namespace {
+
+// One row of a rows page: a label and its value, or a centred button (Continue) when `value` is empty.
+struct PageRow {
+    std::string label;
+    std::string value;
+    bool lit = false;
+};
+
+// The rules and training pages: a title, a line under it, the rows, a note on the selected row and the controls.
+void drawRowsPage(const char* id, const char* title, const char* subtitle, const std::vector<PageRow>& rows,
+                  std::string_view note, std::string_view enter, std::string_view back, const LocalVsFonts& fonts) {
     constexpr float kRulesWidth = 900.0f;
     constexpr float kGap = 8.0f;
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -283,15 +295,15 @@ void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::st
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.043f, 0.02f, 0.114f, 0.88f));
-    ImGui::Begin("##localvsrules", nullptr,
+    ImGui::Begin(id, nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoInputs);
     const Painter p(ImGui::GetWindowDrawList(), fonts, scale);
     ImDrawList* draw = p.draw();
 
-    const float rows = static_cast<float>(kRulesRowCount) * (rowHeight() + kGap);
-    const float height = kPadTop + kTitleSize * 1.15f + kSubGap + kSubSize * 1.25f + kColumnsGap + rows + kFootGap +
-                         kNoteSize * kNoteLine + 12.0f + 2.0f * kControlsSize * kControlsLine + kPadBottom;
+    const float rows_height = static_cast<float>(rows.size()) * (rowHeight() + kGap);
+    const float height = kPadTop + kTitleSize * 1.15f + kSubGap + kSubSize * 1.25f + kColumnsGap + rows_height +
+                         kFootGap + kNoteSize * kNoteLine + 12.0f + 2.0f * kControlsSize * kControlsLine + kPadBottom;
     const ImVec2 from(viewport->Pos.x + (viewport->Size.x - p.px(kRulesWidth)) * 0.5f,
                       viewport->Pos.y + std::max(0.0f, (viewport->Size.y - p.px(height)) * 0.5f));
     const ImVec2 to(from.x + p.px(kRulesWidth), from.y + p.px(height));
@@ -307,13 +319,12 @@ void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::st
     const float left = from.x + p.px(kPadSide);
     const float right = to.x - p.px(kPadSide);
     float y = from.y + p.px(kPadTop);
-    p.centred(kTitleSize, left, right + p.px(3.0f), y + p.px(2.0f), kTitleShadow, "RULES", true);
-    y = p.centred(kTitleSize, left, right, y, kTitle, "RULES", true, 1.15f) + p.px(kSubGap);
-    y = p.centred(kSubSize, left, right, y, kSub, "Set the match, then pick your fighters.") + p.px(kColumnsGap);
+    p.centred(kTitleSize, left, right + p.px(3.0f), y + p.px(2.0f), kTitleShadow, title, true);
+    y = p.centred(kTitleSize, left, right, y, kTitle, title, true, 1.15f) + p.px(kSubGap);
+    y = p.centred(kSubSize, left, right, y, kSub, subtitle) + p.px(kColumnsGap);
 
-    for (std::size_t i = 0; i < kRulesRowCount; ++i) {
-        const auto row = static_cast<RulesRow>(i);
-        const bool lit = rules.row() == row;
+    for (const PageRow& row : rows) {
+        const bool lit = row.lit;
         const ImVec2 row_from(left, y);
         const ImVec2 row_to(right, y + p.px(rowHeight()));
         if (lit) {
@@ -321,12 +332,12 @@ void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::st
             draw->AddRect(row_from, row_to, kGold, p.px(8.0f), 0, p.px(3.0f));
         }
         const float text_y = y + p.px(kRowPadY);
-        if (row == RulesRow::Continue) {
-            p.centred(kRowSize, left, right, text_y, lit ? kReady : kKey, LocalVsRules::label(row), true);
+        if (row.value.empty()) {
+            p.centred(kRowSize, left, right, text_y, lit ? kReady : kKey, row.label.c_str(), true);
         } else {
             const float inset = p.px(kRowPadX + 10.0f);
-            p.text(kRowSize, ImVec2(left + inset, text_y), lit ? IM_COL32_WHITE : kKey, LocalVsRules::label(row), lit);
-            const std::string value = rules.valueText(row);
+            p.text(kRowSize, ImVec2(left + inset, text_y), lit ? IM_COL32_WHITE : kKey, row.label.c_str(), lit);
+            const std::string& value = row.value;
             // Arrows show that left and right change the value.
             const std::string shown = lit ? "<  " + value + "  >" : value;
             p.text(kRowSize, ImVec2(right - inset - p.width(kRowSize, shown.c_str(), true), text_y), IM_COL32_WHITE,
@@ -335,7 +346,8 @@ void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::st
         y += p.px(rowHeight() + kGap);
     }
     y += p.px(kFootGap - kGap);
-    y = p.centred(kNoteSize, left, right, y, kNote, LocalVsRules::note(rules.row()), false, kNoteLine) + p.px(12.0f);
+    const std::string note_text(note);
+    y = p.centred(kNoteSize, left, right, y, kNote, note_text.c_str(), false, kNoteLine) + p.px(12.0f);
 
     // The pad names are lower case ("circle"); the page writes them like the game's own help line.
     const auto capitalised = [](std::string_view name) {
@@ -354,6 +366,31 @@ void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::st
     ImGui::PopStyleVar(2);
 }
 
+}  // namespace
+
+void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::string_view back,
+                      const LocalVsFonts& fonts) {
+    std::vector<PageRow> rows;
+    for (std::size_t i = 0; i < kRulesRowCount; ++i) {
+        const auto row = static_cast<RulesRow>(i);
+        rows.push_back({LocalVsRules::label(row), row == RulesRow::Continue ? std::string() : rules.valueText(row),
+                        rules.row() == row});
+    }
+    drawRowsPage("##localvsrules", "RULES", "Set the match, then pick your fighters.", rows,
+                 LocalVsRules::note(rules.row()), enter, back, fonts);
+}
+
+void drawTrainingSetup(const TrainingSetup& setup, std::string_view enter, std::string_view back,
+                       const LocalVsFonts& fonts) {
+    std::vector<PageRow> rows;
+    for (std::size_t i = 0; i < kTrainingRowCount; ++i) {
+        const auto row = static_cast<TrainingRow>(i);
+        rows.push_back({TrainingSetup::label(row), setup.valueText(row), setup.row() == row});
+    }
+    drawRowsPage("##training", "TRAINING", "Set the opponent, then pick both fighters.", rows, setup.note(), enter,
+                 back, fonts);
+}
+
 void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, std::string_view back,
                          const LocalVsFonts& fonts) {
     constexpr float kMenuWidth = 760.0f;
@@ -365,6 +402,7 @@ void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, st
     };
     constexpr std::array<Item, kVersusEntryRowCount> kItems = {{
             {VersusEntryRow::LocalVs, "Local VS", "Two players, one PC. Load a save next: the screen opens."},
+            {VersusEntryRow::Training, "Training", "Practise against an opponent that stands, guards or fights."},
             {VersusEntryRow::Online, "Online", "Coming soon."},
             {VersusEntryRow::Back, "Back", "Return to the title."},
     }};

@@ -2188,12 +2188,18 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     std::array<std::uint32_t, tox2::kPvpPartySlots> want = originalPad;
                     auto give = [&](std::uint32_t slotIndex, std::uint32_t index) {
                         if (role[slotIndex] != 1u) return;
+                        bool held = false;
                         for (std::uint32_t j = 0; j < tox2::kPvpPartySlots; j++) {
-                            if (want[j] == index && role[j] == 1u) std::swap(want[j], want[slotIndex]);
+                            if (want[j] == index && role[j] == 1u) {
+                                std::swap(want[j], want[slotIndex]);
+                                held = true;
+                            }
                         }
+                        // An index no member holds (a party of two has no 3) is taken directly.
+                        if (!held) want[slotIndex] = index;
                     };
                     give(tox2::pvpPlayer1Slot(), 0u);
-                    give(tox2::pvpPlayer2Slot(), 1u);
+                    give(tox2::pvpPlayer2Slot(), tox2::pvpTrainingCpu() ? 3u : 1u);
                     for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) {
                         if (role[k] != 1u) continue;
                         const std::uint32_t slot = slotBase + k * kSlotStride;
@@ -2449,6 +2455,23 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                                 scaled >= lastHp[k] ? 1u : lastHp[k] - static_cast<std::uint32_t>(scaled);
                         tox2Write32(base, hp_addr, want);
                         hp = want;
+                    }
+                    // Training: who Recover HP names does not go down. Below half the max HP (the HP limit, or
+                    // +0x6ef4 in the record) the fighter is filled up again; a write at HP 0 would come after the
+                    // game's own knockout.
+                    const std::uint32_t recover = tox2::pvpTrainingRecover();
+                    const bool recovers = (k == tox2::pvpPlayer2Slot() && recover != tox2::kRecoverOff) ||
+                                          (k == tox2::pvpPlayer1Slot() && recover == tox2::kRecoverBoth);
+                    if (tox2::pvpTraining() && recovers && hp != 0u && character >= 1u && character <= 9u) {
+                        const std::uint32_t full =
+                                limit != 0u ? limit
+                                            : tox2Read32(base, tox2::kCharacterRecordFirst +
+                                                                       (character - 1u) * tox2::kCharacterRecordStride +
+                                                                       0x6ef4u);
+                        if (full != 0u && full <= 99999u && hp < full / 2u) {
+                            tox2Write32(base, hp_addr, full);
+                            hp = full;
+                        }
                     }
                     // Infinite TP: TP is held at the most it has been this battle.
                     const std::uint32_t tp = tox2Read32(base, status + 0x14u);

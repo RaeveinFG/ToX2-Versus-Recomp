@@ -144,19 +144,19 @@ public:
     std::string valueText(RulesRow row) const;
     // One short line under the selected row.
     static const char* note(RulesRow row);
+    // Left/Right on `row` (wrapping); nothing on Continue.
+    void change(RulesRow row, int step);
 
 private:
-    void change(int step);
-
     LocalVsRuleValues values_;
     RulesRow row_ = RulesRow::Rounds;
 };
 
 // What one pad holds this frame, already reduced to the select's six inputs (d-pad or left stick, Cross, Circle).
-// The Versus menu that replaces the title's Download Shop: Local VS, Online (not available yet) and Back.
-enum class VersusEntryRow : std::uint8_t { LocalVs, Online, Back };
-inline constexpr std::size_t kVersusEntryRowCount = 3;
-enum class VersusEntryChoice : std::uint8_t { LocalVs, Back };
+// The Versus menu that replaces the title's Download Shop: Local VS, Training, Online (not available yet) and Back.
+enum class VersusEntryRow : std::uint8_t { LocalVs, Training, Online, Back };
+inline constexpr std::size_t kVersusEntryRowCount = 4;
+enum class VersusEntryChoice : std::uint8_t { LocalVs, Training, Back };
 
 class VersusEntryMenu {
 public:
@@ -167,6 +167,48 @@ public:
 
 private:
     VersusEntryRow row_ = VersusEntryRow::LocalVs;
+};
+
+// What the training opponent does: stands still, holds guard, or is played by the game's own battle AI.
+enum class TrainingBehaviour : std::uint8_t { Stand, Guard, Cpu };
+inline constexpr std::size_t kTrainingBehaviourCount = 3;
+std::string_view trainingBehaviourName(TrainingBehaviour behaviour);
+
+// Who gets HP back during training: the opponent only (it never goes down), both players, or nobody (a KO is a KO
+// and the round revive stands the fighter up). Refills happen below half HP.
+enum class TrainingRecover : std::uint8_t { Dummy, Both, Off };
+inline constexpr std::size_t kTrainingRecoverCount = 3;
+std::string_view trainingRecoverName(TrainingRecover recover);
+
+// The training setup page, shown in place of the rules: the opponent's behaviour and HP recovery, then Continue to
+// the character select, where player 1 picks both fighters. The Versus rules (damage, TP, ...) are changed during
+// the duel in the F2 window. Up/Down move, Left/Right change, Accept moves down a row until Continue, Back leaves.
+enum class TrainingRow : std::uint8_t { Behaviour, Recover, Continue };
+inline constexpr std::size_t kTrainingRowCount = 3;
+
+struct TrainingValues {
+    TrainingBehaviour behaviour = TrainingBehaviour::Stand;
+    TrainingRecover recover = TrainingRecover::Dummy;
+};
+
+class TrainingSetup {
+public:
+    explicit TrainingSetup(TrainingValues values = {}) : behaviour_(values.behaviour), recover_(values.recover) {}
+    std::optional<RulesChoice> apply(SelectAction action);
+    TrainingRow row() const { return row_; }
+    TrainingBehaviour behaviour() const { return behaviour_; }
+    TrainingValues values() const { return {behaviour_, recover_}; }
+
+    static const char* label(TrainingRow row);
+    // The row's value as shown, empty for Continue.
+    std::string valueText(TrainingRow row) const;
+    // The note line under the rows for the selected row.
+    std::string_view note() const;
+
+private:
+    TrainingBehaviour behaviour_;
+    TrainingRecover recover_;
+    TrainingRow row_ = TrainingRow::Behaviour;
 };
 
 struct SelectSample {

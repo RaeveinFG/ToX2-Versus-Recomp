@@ -210,6 +210,9 @@ void setPadHeldByOverlay(bool held);
 void setPadScript(std::uint16_t digital1, std::uint16_t digital2);
 // The same on port 0 or 1; it also runs while the overlay holds the pads.
 void setPadScriptOn(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2);
+// A script that runs even with no button pressed (the training opponent standing still); setPadScriptOn(port, 0, 0)
+// ends it. A scripted port counts as connected, so it works without a second pad.
+void setPadScriptHeld(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2);
 // Ports (bit n = port n) on which L3 and R3 held together reach the game as both released: Local VS blocks Ludger's
 // transformation, which takes the opponent out of the fight. Any thread (atomic).
 void setPadTransformBlock(std::uint32_t ports);

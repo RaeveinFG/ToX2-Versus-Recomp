@@ -131,10 +131,18 @@ PadProvider& provider() {
 
 std::uint32_t portCount() { return std::min(g_pad.max_connect, kMaxPorts); }
 
+// Ports 0 and 1's scripted buttons: bit 31 set while a script runs, digital1 in bits 0-15, digital2 in bits 16-30.
+std::array<std::atomic<std::uint32_t>, 2> g_pad_script{};
+
 // Polls the provider and brings the status the game sees in line with it (a plug or unplug sets
 // the assign-changed flag, which cellPadGetInfo2 reports once).
 PadPortState pollPort(std::uint32_t port) {
     PadPortState state = provider().poll(port);
+    // A scripted port is a pad as far as the game can tell, plugged in or not (see setPadScriptHeld).
+    if (port < g_pad_script.size() && (g_pad_script[port].load() & 0x80000000u) != 0u && !state.connected) {
+        state = neutralPadState();
+        state.connected = true;
+    }
     // The PvP back-off presses buttons for the round's winner; the player's own input on that port is
     // replaced while it runs.
     if (state.connected && static_cast<std::int32_t>(port) == detail::g_pvp_forced_port.load()) {
@@ -225,8 +233,6 @@ void padSetPortSetting(Tox2PpuContext* ctx, std::uint8_t*) {
 std::atomic<bool> g_boot_gate_open{false};
 // Set from the overlay's thread; the guest thread folds it into g_pad in padGetData.
 std::atomic<bool> g_overlay_holds_pad{false};
-// Ports 0 and 1's scripted buttons: bit 31 set while a script runs, digital1 in bits 0-15, digital2 in bits 16-30.
-std::array<std::atomic<std::uint32_t>, 2> g_pad_script{};
 // See setPadTransformBlock.
 std::atomic<std::uint32_t> g_pad_transform_block{0};
 std::chrono::steady_clock::time_point g_boot_gate_first_poll{};
@@ -489,6 +495,11 @@ void setPadHeldByOverlay(bool held) { g_overlay_holds_pad.store(held); }
 void setPadTransformBlock(std::uint32_t ports) { g_pad_transform_block.store(ports); }
 
 void setPadScript(std::uint16_t digital1, std::uint16_t digital2) { setPadScriptOn(0, digital1, digital2); }
+
+void setPadScriptHeld(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2) {
+    if (port >= g_pad_script.size()) return;
+    g_pad_script[port].store(0x80000000u | digital1 | (static_cast<std::uint32_t>(digital2 & 0x7fffu) << 16));
+}
 
 void setPadScriptOn(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2) {
     if (port >= g_pad_script.size()) return;

@@ -217,6 +217,8 @@ void versusEntrySkipsOnline() {
     tox2::VersusEntryMenu menu;
     CHECK(menu.row() == tox2::VersusEntryRow::LocalVs);
     CHECK(!menu.apply(tox2::SelectAction::Down));
+    CHECK(menu.row() == tox2::VersusEntryRow::Training);
+    CHECK(!menu.apply(tox2::SelectAction::Down));
     CHECK(menu.row() == tox2::VersusEntryRow::Back);  // Online is not available
     CHECK(!menu.apply(tox2::SelectAction::Down));
     CHECK(menu.row() == tox2::VersusEntryRow::LocalVs);  // wraps
@@ -228,6 +230,8 @@ void versusEntryChoices() {
     tox2::VersusEntryMenu menu;
     CHECK(menu.apply(tox2::SelectAction::Accept) == tox2::VersusEntryChoice::LocalVs);
     CHECK(menu.apply(tox2::SelectAction::Back) == tox2::VersusEntryChoice::Back);
+    menu.apply(tox2::SelectAction::Down);
+    CHECK(menu.apply(tox2::SelectAction::Accept) == tox2::VersusEntryChoice::Training);
     menu.apply(tox2::SelectAction::Down);
     CHECK(menu.apply(tox2::SelectAction::Accept) == tox2::VersusEntryChoice::Back);
     CHECK(!menu.apply(tox2::SelectAction::Left));
@@ -316,6 +320,33 @@ void backFromTopRowResumes() {
     CHECK(model.pick(0).character == picked);
 }
 
+void trainingSetupRows() {
+    using tox2::RulesChoice;
+    using tox2::TrainingBehaviour;
+    using tox2::TrainingRecover;
+    using tox2::TrainingRow;
+    tox2::TrainingSetup setup;
+    CHECK(setup.behaviour() == TrainingBehaviour::Stand);
+    setup.apply(SelectAction::Right);
+    CHECK(setup.behaviour() == TrainingBehaviour::Guard);
+    setup.apply(SelectAction::Left);
+    setup.apply(SelectAction::Left);  // wraps from Stand to CPU
+    CHECK(setup.behaviour() == TrainingBehaviour::Cpu);
+    CHECK(setup.valueText(TrainingRow::Behaviour) == "CPU");
+    CHECK(!setup.apply(SelectAction::Accept));  // moves down to Recover HP
+    CHECK(setup.row() == TrainingRow::Recover);
+    setup.apply(SelectAction::Right);
+    CHECK(setup.values().recover == TrainingRecover::Both);
+    CHECK(std::string(tox2::TrainingSetup::label(TrainingRow::Recover)) == "Recover HP");
+    setup.apply(SelectAction::Up);
+    setup.apply(SelectAction::Up);  // wraps to Continue
+    CHECK(setup.row() == TrainingRow::Continue);
+    setup.apply(SelectAction::Right);  // nothing to change on Continue
+    CHECK(setup.valueText(TrainingRow::Continue).empty());
+    CHECK(setup.apply(SelectAction::Accept) == RulesChoice::Continue);
+    CHECK(setup.apply(SelectAction::Back) == RulesChoice::Back);
+}
+
 int main() {
     startsOnDifferentCharacters();
     characterSkipsTheOtherPlayers();
@@ -333,6 +364,7 @@ int main() {
     weaponRowFollowsTheCharacter();
     rulesRowsChangeAndContinue();
     backFromTopRowResumes();
+    trainingSetupRows();
     std::printf("local vs tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

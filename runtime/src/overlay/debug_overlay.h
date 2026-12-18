@@ -36,6 +36,8 @@ inline constexpr std::uint32_t kPvpMatchToggleScanCode = 0x3D;  // F3: starts or
 inline constexpr std::uint32_t kPvpHudToggleScanCode = 0x3F;    // F5: the PvP HUD (FPS, who is hostile)
 // F6: the Local VS character select (Versus only), until the title menu's Download Shop entry opens it.
 inline constexpr std::uint32_t kLocalVsToggleScanCode = 0x40;
+// F7: during a training duel, both fighters back at their start positions and refilled (Versus only).
+inline constexpr std::uint32_t kTrainingCycleScanCode = 0x41;
 
 class DebugOverlay final : public PresentOverlay {
 public:
@@ -91,6 +93,10 @@ private:
     // The rules page before the character select: either pad changes the rows; Continue writes them to the match
     // settings, Back leaves Local VS. Returns true while the page is up.
     bool updateLocalVsRules();
+    // The training setup page in place of the rules; true while it is open.
+    bool updateTrainingSetup();
+    // Stand and Guard press player 2's port during a training duel; the script ends with the duel.
+    void updateTrainingInput();
     // Presses the confirm button on the title (its cursor is back on Continue) once the Versus menu has closed, so
     // the save loads without the player going through the title menu.
     void updateTitleLoad();
@@ -126,10 +132,21 @@ private:
     int start_highlight_ = 0;  // renderer's thread
     // Local VS: F6 from the window thread asks to open or close; the renderer's thread owns the rest.
     std::atomic<bool> local_vs_toggle_{false};
+    std::atomic<bool> training_reset_{false};  // F7 pressed; the renderer resets the positions
+    // When the F2 window last switched the behaviour: the on-screen line is lit for a moment.
+    std::optional<std::chrono::steady_clock::time_point> training_switched_at_;
     std::atomic<bool> local_vs_open_{false};
     std::optional<LocalVsModel> local_vs_;
     std::optional<LocalVsRules> local_vs_rules_;  // the rules page, shown before the character select
-    std::uint32_t local_vs_rounds_to_win_ = 3;    // the rules page's Rounds, set when the match starts
+    // Training: this Local VS session is one (picked in the Versus menu), its setup page while open, and the
+    // behaviour picked there (kept for the next session).
+    bool training_ = false;
+    std::optional<TrainingSetup> training_setup_;
+    TrainingValues training_values_;  // the setup page's values, kept for the next session
+    TrainingBehaviour training_behaviour_ = TrainingBehaviour::Stand;  // what the opponent does now
+    // The duel running now is a training one: player 2's port is scripted while it lasts.
+    bool training_duel_ = false;
+    std::uint32_t local_vs_rounds_to_win_ = 3;  // the rules page's Rounds, set when the match starts
     // Local VS asked for a battle: the 1v1 match starts once the battle has run for a moment (renderer's thread).
     bool auto_match_pending_ = false;
     std::optional<std::chrono::steady_clock::time_point> auto_match_battle_since_;

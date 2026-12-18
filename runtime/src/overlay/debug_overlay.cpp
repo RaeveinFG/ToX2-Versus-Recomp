@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <cfloat>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -68,6 +69,32 @@ void recordVkResult(VkResult result) {
     VkResult expected = VK_SUCCESS;
     g_first_vk_error.compare_exchange_strong(expected, result);
 }
+
+// The training duel's line under the top bar's round emblem, where the score pips are in Local VS (training has
+// none): the opponent's behaviour and the keys, gold for a moment after a change.
+void drawTrainingLine(std::string_view behaviour, bool lit) {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float u = viewport->Size.y / 900.0f;  // the top bar's unit
+    const std::string text =
+            std::format("Opponent: {}   \xc2\xb7   F2: training settings   \xc2\xb7   F7: reset positions", behaviour);
+    ImFont* font = ImGui::GetFont();
+    const float size = 19.0f * u;
+    const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str());
+    const ImVec2 at(viewport->Pos.x + (viewport->Size.x - extent.x) * 0.5f,
+                    viewport->Pos.y + 150.0f * u - extent.y * 0.5f);
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    const float pad = 10.0f * u;
+    draw->AddRectFilled(ImVec2(at.x - pad, at.y - pad * 0.5f),
+                        ImVec2(at.x + extent.x + pad, at.y + extent.y + pad * 0.5f), IM_COL32(11, 5, 29, 190),
+                        8.0f * u);
+    draw->AddText(font, size, at, lit ? IM_COL32(0xfd, 0xe6, 0x8a, 0xff) : IM_COL32(0xe0, 0xf2, 0xfe, 0xff),
+                  text.c_str());
+}
+
+// Training sets never end: nobody reaches this many round wins.
+constexpr std::uint32_t kTrainingRoundsToWin = 99;
+// Guard in Xillia 2's default controls: Square (digital2 0x80). Not checked in game yet.
+constexpr std::uint16_t kTrainingGuardButton = 0x80;
 
 // The save Local VS loads by itself (its directory name, "BLJS10188_SAVE1_003"), kept next to the executable.
 constexpr const char* kLocalVsSaveFile = "localvs-save.txt";
@@ -168,6 +195,11 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
             match_toggle_.store(true, std::memory_order_relaxed);
             hud_visible_.store(true, std::memory_order_relaxed);
         }
+        route.withhold_key = true;
+        return route;
+    }
+    if (key && key->scan_code == kTrainingCycleScanCode && versusMode()) {
+        if (key->down && !key->repeat) training_reset_.store(true, std::memory_order_relaxed);
         route.withhold_key = true;
         return route;
     }
@@ -640,6 +672,7 @@ void DebugOverlay::updateFlee() {
 void DebugOverlay::closeLocalVs() {
     local_vs_.reset();
     local_vs_rules_.reset();
+    training_setup_.reset();
     local_vs_open_.store(false, std::memory_order_relaxed);
     setPadHeldByOverlay(false);
 }
@@ -690,7 +723,8 @@ void DebugOverlay::updateVersusEntry() {
         }
     }
     if (choice) {
-        const bool local_vs = *choice == VersusEntryChoice::LocalVs;
+        const bool local_vs = *choice != VersusEntryChoice::Back;
+        training_ = *choice == VersusEntryChoice::Training;
         if (local_vs) {
             local_vs_after_load_ = saveLoadCount();
             // The save Local VS last loaded loads again without the list; the first time the list shows as usual.
@@ -700,7 +734,9 @@ void DebugOverlay::updateVersusEntry() {
             logInfo("VERSUS: loading {} for Local VS",
                     remembered.empty() ? std::string("a save picked in the list") : std::format("'{}'", remembered));
         }
-        logInfo("VERSUS: menu -> {}", local_vs ? "Local VS (opens after the next save load)" : "back");
+        logInfo("VERSUS: menu -> {}", !local_vs   ? "back"
+                                      : training_ ? "Training (opens after the next save load)"
+                                                  : "Local VS (opens after the next save load)");
         answerVersusEntry();
         versus_entry_.reset();
         setPadHeldByOverlay(false);
@@ -745,6 +781,77 @@ bool DebugOverlay::updateLocalVsRules() {
     return true;
 }
 
+bool DebugOverlay::updateTrainingSetup() {
+    if (!training_setup_) return false;
+    const std::array<SelectSample, 2> samples = sampleSelectPads();
+    std::optional<RulesChoice> choice;
+    for (std::uint32_t port = 0; port < 2 && !choice; ++port) {
+        for (const SelectAction action : local_vs_inputs_[port].update(samples[port], SelectInput::Clock::now())) {
+            choice = training_setup_->apply(action);
+            if (choice) break;
+        }
+    }
+    if (choice == RulesChoice::Back) {
+        logInfo("TRAINING: left from the setup");
+        training_ = false;
+        closeLocalVs();
+        return true;
+    }
+    if (choice == RulesChoice::Continue) {
+        training_values_ = training_setup_->values();
+        training_behaviour_ = training_values_.behaviour;
+        // Plain rules to start from: full HP, normal damage and TP, the AC limit on. The F2 window changes them in
+        // the duel.
+        setPvpEvenStats(false);
+        setPvpHpLimit(0);
+        setPvpDamagePercent(100);
+        setPvpInfiniteTp(false);
+        setPvpAcLimit(true);
+        setPvpTrainingRecover(static_cast<std::uint32_t>(training_values_.recover));
+        logInfo("TRAINING: opponent {}, recover HP {}", trainingBehaviourName(training_behaviour_),
+                trainingRecoverName(training_values_.recover));
+        training_setup_.reset();
+        local_vs_inputs_ = {};  // the button that pressed Continue acts on the character select only after a new press
+        return false;
+    }
+    const DialogButtons buttons = dialogButtons();
+    drawTrainingSetup(*training_setup_, padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_);
+    return true;
+}
+
+void DebugOverlay::updateTrainingInput() {
+    const bool reset = training_reset_.exchange(false, std::memory_order_relaxed);
+    if (!training_duel_) return;
+    if (reset) {
+        // The rematch's move: player 2 at the arena enemy's start, player 1 at their own, facing each other; the
+        // round reset revives and refills both.
+        requestPvpPlaceBoth();
+        requestPvpRoundReset();
+        logInfo("TRAINING: F7 -> both back at their starts");
+    }
+    // The F2 window's Opponent row changed it (CPU moves the opponent to controller index 3 from the next actor
+    // update on).
+    if (const auto wanted = static_cast<TrainingBehaviour>(pvpTrainingBehaviour()); wanted != training_behaviour_) {
+        training_behaviour_ = wanted;
+        setPadScriptOn(1, 0, 0);
+        training_switched_at_ = std::chrono::steady_clock::now();
+        logInfo("TRAINING: opponent -> {}", trainingBehaviourName(training_behaviour_));
+    }
+    if (!versus_duel_) {
+        training_duel_ = false;
+        training_ = false;  // the Local VS key opens Local VS again, not training
+        setPvpTraining(false, kTrainingStand);
+        setPadScriptOn(1, 0, 0);
+        logInfo("TRAINING: duel over, player 2's port given back");
+        return;
+    }
+    switch (training_behaviour_) {
+        case TrainingBehaviour::Stand: setPadScriptHeld(1, 0, 0); break;
+        case TrainingBehaviour::Guard: setPadScriptHeld(1, 0, kTrainingGuardButton); break;
+        case TrainingBehaviour::Cpu: break;  // controller index 3: the game's AI plays the opponent
+    }
+}
+
 void DebugOverlay::updateLocalVs() {
     if (local_vs_toggle_.exchange(false, std::memory_order_relaxed)) {
         if (local_vs_) {
@@ -756,7 +863,11 @@ void DebugOverlay::updateLocalVs() {
             local_vs_->setWeapons(loadLocalVsWeapons());
             local_vs_inputs_ = {};  // buttons still down from the game act only after a new press
             local_vs_status_.clear();
-            local_vs_rules_.emplace(currentLocalVsRules(local_vs_rounds_to_win_));
+            if (training_) {
+                training_setup_.emplace(training_values_);
+            } else {
+                local_vs_rules_.emplace(currentLocalVsRules(local_vs_rounds_to_win_));
+            }
             local_vs_open_.store(true, std::memory_order_relaxed);
             setPadHeldByOverlay(true);
         } else {
@@ -764,6 +875,7 @@ void DebugOverlay::updateLocalVs() {
         }
     }
     if (!local_vs_) return;
+    if (updateTrainingSetup()) return;
     if (updateLocalVsRules()) return;
 
     // Each pad drives its own half: port 0 is P1, port 1 is P2 (--multi-pad order). The game sees neither while
@@ -771,14 +883,31 @@ void DebugOverlay::updateLocalVs() {
     const std::array<SelectSample, 2> samples = sampleSelectPads();
     for (std::uint32_t port = 0; port < 2; ++port) {
         for (const SelectAction action : local_vs_inputs_[port].update(samples[port], SelectInput::Clock::now())) {
-            local_vs_->apply(static_cast<int>(port), action);
+            if (!training_) {
+                local_vs_->apply(static_cast<int>(port), action);
+                continue;
+            }
+            // Training: either pad picks player 1's fighter, then the opponent. Back on the opponent's top row
+            // takes player 1 out of ready instead of leaving the screen.
+            const PlayerPick& opponent = local_vs_->pick(1);
+            if (!local_vs_->pick(0).ready) {
+                local_vs_->apply(0, action);
+            } else if (action == SelectAction::Back && !opponent.ready && opponent.row == SelectRow::Character) {
+                local_vs_->apply(0, action);
+            } else {
+                local_vs_->apply(1, action);
+            }
         }
     }
 
     if (local_vs_->cancelled()) {
         // Back from the top row returns to the rules; the picks are kept for when the players come back.
         local_vs_->resume();
-        local_vs_rules_.emplace(currentLocalVsRules(local_vs_rounds_to_win_));
+        if (training_) {
+            training_setup_.emplace(training_values_);
+        } else {
+            local_vs_rules_.emplace(currentLocalVsRules(local_vs_rounds_to_win_));
+        }
         local_vs_inputs_ = {};
         return;
     }
@@ -810,6 +939,8 @@ void DebugOverlay::updateLocalVs() {
                 auto_match_pending_ = true;
                 versus_duel_ = true;
                 setPvpLocalVsDuel(true);
+                setPvpTraining(training_, static_cast<std::uint32_t>(training_behaviour_));
+                training_duel_ = training_;
                 versus_duel_seen_ = false;
                 resetVersusTopBar();
                 auto_match_battle_since_.reset();
@@ -820,8 +951,8 @@ void DebugOverlay::updateLocalVs() {
         }
     }
     const DialogButtons buttons = dialogButtons();
-    drawLocalVsScreen(*local_vs_, local_vs_rounds_to_win_, local_vs_status_, padButtonName(buttons.enter),
-                      padButtonName(buttons.back), local_vs_fonts_);
+    drawLocalVsScreen(*local_vs_, training_ ? 0u : local_vs_rounds_to_win_, local_vs_status_,
+                      padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_);
 }
 
 void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) {
@@ -893,14 +1024,16 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
             auto_match_battle_since_ = std::chrono::steady_clock::now();
         } else if (std::chrono::steady_clock::now() - *auto_match_battle_since_ >= kSettle) {
             startPvpMatch();
-            // The match starts as best of 3 (the trainer's default); Local VS plays what its rules page set.
-            setPvpRoundsToWin(local_vs_rounds_to_win_);
+            // The match starts as best of 3 (the trainer's default); Local VS plays what its rules page set and
+            // training never ends a set.
+            setPvpRoundsToWin(training_duel_ ? kTrainingRoundsToWin : local_vs_rounds_to_win_);
             startRoundIntro();
             auto_match_pending_ = false;
             setPvpLocalVsBattle(false);
         }
     }
     updateRematch();
+    updateTrainingInput();
     updateFlee();
     updateRoundFlow();
     updateTransformBlock();
@@ -956,6 +1089,11 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
             drawVersusTopBar(rematch_declined_);
             if (const char* banner = roundBanner()) drawRoundBanner(banner);
             if (rematch_open_) drawRematchPrompt(rematch_choice_, rematch_locked_);
+            if (training_duel_ && !pvpVisible()) {  // the F2 window shows the same and more
+                const bool lit = training_switched_at_ &&
+                                 std::chrono::steady_clock::now() - *training_switched_at_ < std::chrono::seconds(2);
+                drawTrainingLine(trainingBehaviourName(training_behaviour_), lit);
+            }
         }
     } else if (hudVisible()) {
         drawPvpHud(state_);

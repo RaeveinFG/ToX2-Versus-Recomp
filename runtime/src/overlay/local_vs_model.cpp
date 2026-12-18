@@ -288,6 +288,93 @@ LevelFields ludgerL1ClearFields() {
     return fields;
 }
 
+std::string_view trainingBehaviourName(TrainingBehaviour behaviour) {
+    switch (behaviour) {
+        case TrainingBehaviour::Stand: return "Stand";
+        case TrainingBehaviour::Guard: return "Guard";
+        case TrainingBehaviour::Cpu: return "CPU";
+    }
+    return "Stand";
+}
+
+std::string_view trainingRecoverName(TrainingRecover recover) {
+    switch (recover) {
+        case TrainingRecover::Dummy: return "Opponent";
+        case TrainingRecover::Both: return "Both";
+        case TrainingRecover::Off: return "Off";
+    }
+    return "Opponent";
+}
+
+std::optional<RulesChoice> TrainingSetup::apply(SelectAction action) {
+    const auto move = [this](int delta) {
+        const int count = static_cast<int>(kTrainingRowCount);
+        row_ = static_cast<TrainingRow>((static_cast<int>(row_) + delta + count) % count);
+    };
+    const auto change = [this](int delta) {
+        const auto cycle = [delta](auto value, std::size_t count) {
+            const int n = static_cast<int>(count);
+            return static_cast<decltype(value)>((static_cast<int>(value) + delta + n) % n);
+        };
+        if (row_ == TrainingRow::Behaviour) {
+            behaviour_ = cycle(behaviour_, kTrainingBehaviourCount);
+        } else if (row_ == TrainingRow::Recover) {
+            recover_ = cycle(recover_, kTrainingRecoverCount);
+        }
+    };
+    switch (action) {
+        case SelectAction::Up: move(-1); break;
+        case SelectAction::Down: move(1); break;
+        case SelectAction::Left: change(-1); break;
+        case SelectAction::Right: change(1); break;
+        case SelectAction::Accept:
+            if (row_ == TrainingRow::Continue) return RulesChoice::Continue;
+            move(1);
+            break;
+        case SelectAction::Back: return RulesChoice::Back;
+    }
+    return std::nullopt;
+}
+
+const char* TrainingSetup::label(TrainingRow row) {
+    switch (row) {
+        case TrainingRow::Behaviour: return "Opponent";
+        case TrainingRow::Recover: return "Recover HP";
+        case TrainingRow::Continue: return "Continue";
+    }
+    return "";
+}
+
+std::string TrainingSetup::valueText(TrainingRow row) const {
+    switch (row) {
+        case TrainingRow::Behaviour: return std::string(trainingBehaviourName(behaviour_));
+        case TrainingRow::Recover: return std::string(trainingRecoverName(recover_));
+        case TrainingRow::Continue: return {};
+    }
+    return {};
+}
+
+std::string_view TrainingSetup::note() const {
+    switch (row_) {
+        case TrainingRow::Behaviour:
+            switch (behaviour_) {
+                case TrainingBehaviour::Stand: return "The opponent stands still.";
+                case TrainingBehaviour::Guard: return "The opponent holds guard.";
+                case TrainingBehaviour::Cpu: return "The game's battle AI plays the opponent.";
+            }
+            return "";
+        case TrainingRow::Recover:
+            switch (recover_) {
+                case TrainingRecover::Dummy: return "The opponent fills up below half HP and never goes down.";
+                case TrainingRecover::Both: return "Both fill up below half HP: nobody goes down.";
+                case TrainingRecover::Off: return "A KO is a KO; the fighter stands up again after 3 seconds.";
+            }
+            return "";
+        case TrainingRow::Continue: return "Next: pick both fighters. F2 in the duel: damage, TP and the other rules.";
+    }
+    return "";
+}
+
 std::optional<VersusEntryChoice> VersusEntryMenu::apply(SelectAction action) {
     const auto step = [this](int delta) {
         auto index = static_cast<int>(row_);
@@ -300,7 +387,11 @@ std::optional<VersusEntryChoice> VersusEntryMenu::apply(SelectAction action) {
         case SelectAction::Up: step(-1); break;
         case SelectAction::Down: step(1); break;
         case SelectAction::Accept:
-            return row_ == VersusEntryRow::LocalVs ? VersusEntryChoice::LocalVs : VersusEntryChoice::Back;
+            switch (row_) {
+                case VersusEntryRow::LocalVs: return VersusEntryChoice::LocalVs;
+                case VersusEntryRow::Training: return VersusEntryChoice::Training;
+                default: return VersusEntryChoice::Back;
+            }
         case SelectAction::Back: return VersusEntryChoice::Back;
         default: break;
     }
@@ -327,8 +418,8 @@ std::optional<RulesChoice> LocalVsRules::apply(SelectAction action) {
     switch (action) {
         case SelectAction::Up: move(-1); break;
         case SelectAction::Down: move(1); break;
-        case SelectAction::Left: change(-1); break;
-        case SelectAction::Right: change(1); break;
+        case SelectAction::Left: change(row_, -1); break;
+        case SelectAction::Right: change(row_, 1); break;
         case SelectAction::Accept:
             if (row_ == RulesRow::Continue) return RulesChoice::Continue;
             move(1);
@@ -338,8 +429,8 @@ std::optional<RulesChoice> LocalVsRules::apply(SelectAction action) {
     return std::nullopt;
 }
 
-void LocalVsRules::change(int step) {
-    switch (row_) {
+void LocalVsRules::change(RulesRow row, int step) {
+    switch (row) {
         case RulesRow::Rounds: values_.rounds_to_win = values_.rounds_to_win == 2 ? 3 : 2; break;
         case RulesRow::EvenStats: values_.even_stats = !values_.even_stats; break;
         case RulesRow::Hp: values_.hp_limit = stepOption(kLocalVsHpLimits, values_.hp_limit, step); break;
