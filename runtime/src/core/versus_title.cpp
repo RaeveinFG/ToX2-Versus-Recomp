@@ -1,12 +1,12 @@
-// Skips the title menu's "Quit game and connect to PlayStation Store?" prompt in Versus, so Download Shop goes straight
-// to the Versus menu.
+// Turns the title menu's Download Shop entry (relabelled "Versus") into the way into Versus: its "Quit game and connect
+// to PlayStation Store?" prompt is skipped, and in Vanilla the pick also switches the game to Versus.
 //
 // The title menu is a script; it calls natives by index through the dispatcher fn_003f4110 (call site 0x003f4370,
 // index * 4 in r20). Found with a native trace (2026-12-18):
 //   #546 fn_0046afa0  opens the Yes/No window; script arguments: two guest text pointers and flags 0x1400
 //   #549 fn_0046af14  after the window closes: 1 = closed
 //   #548 fn_0046aaf4  the option picked: 0 = Yes, 1 = No
-// In Versus, #546 for the store prompt is not run, and the next #549 / #548 answer "closed" and "Yes".
+// For the store prompt, #546 is not run, and the next #549 / #548 answer "closed" and "Yes".
 
 #include "core/versus_title.h"
 
@@ -47,13 +47,18 @@ bool isStorePrompt(const std::string& text) { return text.find("PlayStation") !=
 
 bool handleScriptNative(Tox2PpuContext* ctx, std::uint8_t* base, std::uint32_t index) {
     if (index == kOpenPrompt) {
-        if (!versusMode()) return false;
         const std::uint32_t args = tox2Read32(base, static_cast<std::uint32_t>(ctx->gpr[3]) + 0xc);
         const std::string first = guestText(base, tox2Read32(base, args));
         const std::string second = guestText(base, tox2Read32(base, args + 4));
         if (!isStorePrompt(first) && !isStorePrompt(second)) {
             logInfo("VERSUS: prompt kept: \"{}\" / \"{}\"", first, second);
             return false;
+        }
+        // The entry reads "Versus" in both modes, so in Vanilla it switches the game to Versus (every Versus feature
+        // checks the mode while running) and then opens the Versus menu as usual. Back to Vanilla takes a restart.
+        if (!versusMode()) {
+            setGameMode(GameMode::Versus);
+            logInfo("VERSUS: title entry picked in Vanilla, switched to Versus");
         }
         logInfo("VERSUS: store prompt skipped, answering Yes");
         g_answers_pending.store(2);
