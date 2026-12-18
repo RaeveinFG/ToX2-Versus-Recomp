@@ -1,12 +1,15 @@
 #include "overlay/debug_overlay.h"
 
 #include <algorithm>
+#include <bit>
+#include <cstring>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
 #include <optional>
 
+#include "core/game_faces.h"
 #include "core/game_mode.h"
 #include "core/guest_dump.h"
 #include "core/threads.h"
@@ -52,8 +55,8 @@ ImFont* addSystemFont(const char* file, float pixels) {
 constexpr float kMinDeltaTime = 1e-4f;
 constexpr float kMaxDeltaTime = 0.1f;
 constexpr float kFirstDeltaTime = 1.0f / 60.0f;
-// Only the font atlas needs a descriptor; the rest is room for textures a later panel may register.
-constexpr std::uint32_t kDescriptorCount = 4;
+// The font atlas and the portraits need a descriptor each; the rest is room for later textures.
+constexpr std::uint32_t kDescriptorCount = 8;
 
 // The backend reports failures through a plain function pointer without user data. One overlay exists
 // at a time, so a global is enough.
@@ -225,7 +228,10 @@ void DebugOverlay::shutdown() {
         {
             // The backends' shutdown acts on the current context.
             ImGuiContextScope scope(imgui_);
-            if (vulkan_backend_) ImGui_ImplVulkan_Shutdown();
+            if (vulkan_backend_) {
+                destroyFaces();
+                ImGui_ImplVulkan_Shutdown();
+            }
         }
         vulkan_backend_ = false;
         // Outside the scope: DestroyContext clears the current context itself when it is the destroyed one, and
@@ -731,6 +737,7 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
     state_.refresh(sources_, now);
 
     ImGuiContextScope scope(imgui_);
+    updateFaces(cmd);
     ImGuiIO& io = ImGui::GetIO();
     if (overlay_platform::usesPointCoordinates()) {
         io.DisplaySize = ImVec2(static_cast<float>(target.width) / scale_, static_cast<float>(target.height) / scale_);
@@ -868,6 +875,149 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
     vkCmdBeginRendering(cmd, &rendering);
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
     vkCmdEndRendering(cmd);
+}
+
+void DebugOverlay::destroyFaces() {
+    setVersusFaces(0, 0);
+    if (faces_descriptor_ != VK_NULL_HANDLE) ImGui_ImplVulkan_RemoveTexture(faces_descriptor_);
+    faces_descriptor_ = VK_NULL_HANDLE;
+    if (faces_view_ != VK_NULL_HANDLE) vkDestroyImageView(context_.device(), faces_view_, nullptr);
+    faces_view_ = VK_NULL_HANDLE;
+    if (faces_sampler_ != VK_NULL_HANDLE) vkDestroySampler(context_.device(), faces_sampler_, nullptr);
+    faces_sampler_ = VK_NULL_HANDLE;
+    if (faces_image_ != VK_NULL_HANDLE) vmaDestroyImage(context_.allocator(), faces_image_, faces_allocation_);
+    faces_image_ = VK_NULL_HANDLE;
+    faces_allocation_ = nullptr;
+    if (faces_staging_ != VK_NULL_HANDLE)
+        vmaDestroyBuffer(context_.allocator(), faces_staging_, faces_staging_allocation_);
+    faces_staging_ = VK_NULL_HANDLE;
+    faces_staging_allocation_ = nullptr;
+}
+
+void DebugOverlay::updateFaces(VkCommandBuffer cmd) {
+    if (faces_staging_ != VK_NULL_HANDLE && ++faces_staging_records_ > RsxRenderer::kFramesInFlight + 1) {
+        vmaDestroyBuffer(context_.allocator(), faces_staging_, faces_staging_allocation_);
+        faces_staging_ = VK_NULL_HANDLE;
+        faces_staging_allocation_ = nullptr;
+    }
+    if (!faces_started_) {
+        // The VFS is set up before the guest runs, so the install can be found by the time the overlay draws.
+        const auto usrdir = gameUsrdir();
+        faces_started_ = true;
+        if (!usrdir) {
+            logInfo("tox2: faces: no game install found, the HUD shows player tags");
+            return;
+        }
+        faces_loading_ = std::async(std::launch::async, [dir = *usrdir] { return loadFaceAtlas(dir); });
+        return;
+    }
+    if (!faces_loading_.valid() || faces_loading_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        return;
+    }
+    const std::optional<FaceAtlas> atlas = faces_loading_.get();
+    if (!atlas) {
+        logInfo("tox2: faces: the portraits could not be read, the HUD shows player tags");
+        return;
+    }
+
+    VkImageCreateInfo image_info{};
+    image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image_info.imageType = VK_IMAGE_TYPE_2D;
+    image_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    image_info.extent = {atlas->width, atlas->height, 1};
+    image_info.mipLevels = 1;
+    image_info.arrayLayers = 1;
+    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VmaAllocationCreateInfo image_alloc{};
+    image_alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    VkBufferCreateInfo buffer_info{};
+    buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer_info.size = atlas->rgba.size();
+    buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    VmaAllocationCreateInfo buffer_alloc{};
+    buffer_alloc.usage = VMA_MEMORY_USAGE_AUTO;
+    buffer_alloc.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo mapped{};
+    VkSamplerCreateInfo sampler_info{};
+    sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    sampler_info.magFilter = VK_FILTER_LINEAR;
+    sampler_info.minFilter = VK_FILTER_LINEAR;
+    sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    sampler_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    bool ok = vmaCreateImage(context_.allocator(), &image_info, &image_alloc, &faces_image_, &faces_allocation_,
+                             nullptr) == VK_SUCCESS;
+    if (!ok) faces_image_ = VK_NULL_HANDLE;
+    if (ok) {
+        VkImageViewCreateInfo view_info{};
+        view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view_info.image = faces_image_;
+        view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+        view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        ok = vkCreateImageView(context_.device(), &view_info, nullptr, &faces_view_) == VK_SUCCESS;
+        if (!ok) faces_view_ = VK_NULL_HANDLE;  // not guaranteed to be reset on failure
+    }
+    if (ok) {
+        ok = vkCreateSampler(context_.device(), &sampler_info, nullptr, &faces_sampler_) == VK_SUCCESS;
+        if (!ok) faces_sampler_ = VK_NULL_HANDLE;
+    }
+    if (ok) {
+        ok = vmaCreateBuffer(context_.allocator(), &buffer_info, &buffer_alloc, &faces_staging_,
+                             &faces_staging_allocation_, &mapped) == VK_SUCCESS &&
+             mapped.pMappedData != nullptr;
+    }
+    if (ok) {
+        std::memcpy(mapped.pMappedData, atlas->rgba.data(), atlas->rgba.size());
+        vmaFlushAllocation(context_.allocator(), faces_staging_allocation_, 0, VK_WHOLE_SIZE);
+        g_first_vk_error.store(VK_SUCCESS);
+        faces_descriptor_ =
+                ImGui_ImplVulkan_AddTexture(faces_sampler_, faces_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        ok = g_first_vk_error.load() == VK_SUCCESS;
+        if (!ok) faces_descriptor_ = VK_NULL_HANDLE;  // the allocation failed, so there is no set to free
+    }
+    if (!ok) {
+        logWarn("tox2: faces: the face texture could not be created, the HUD shows player tags");
+        destroyFaces();
+        return;
+    }
+
+    auto barrier = [&](VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access, VkPipelineStageFlags2 dst_stage,
+                       VkAccessFlags2 dst_access, VkImageLayout from, VkImageLayout to) {
+        VkImageMemoryBarrier2 info{};
+        info.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        info.srcStageMask = src_stage;
+        info.srcAccessMask = src_access;
+        info.dstStageMask = dst_stage;
+        info.dstAccessMask = dst_access;
+        info.oldLayout = from;
+        info.newLayout = to;
+        info.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        info.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        info.image = faces_image_;
+        info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo dependency{};
+        dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        dependency.imageMemoryBarrierCount = 1;
+        dependency.pImageMemoryBarriers = &info;
+        vkCmdPipelineBarrier2(cmd, &dependency);
+    };
+    barrier(VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {atlas->width, atlas->height, 1};
+    vkCmdCopyBufferToImage(cmd, faces_staging_, faces_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    faces_staging_records_ = 0;
+    setVersusFaces(reinterpret_cast<std::uint64_t>(faces_descriptor_), atlas->present);
+    logInfo("tox2: faces: {} portraits loaded from the game install", std::popcount(atlas->present));
 }
 
 }  // namespace tox2

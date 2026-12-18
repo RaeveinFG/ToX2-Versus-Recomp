@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "overlay/overlay_panels.h"
+
 namespace tox2 {
 namespace {
 
@@ -22,6 +24,7 @@ constexpr float kColumnsGap = 36.0f, kColumnGap = 30.0f;
 constexpr float kCardBorder = 4.0f, kCardRounding = 16.0f;
 constexpr float kCardPadTop = 26.0f, kCardPadSide = 30.0f, kCardPadBottom = 24.0f;
 constexpr float kTagSize = 34.0f, kTagGap = 14.0f;
+constexpr float kFaceRadius = 46.0f;
 constexpr float kRowSize = 29.0f, kRowPadY = 9.0f, kRowPadX = 10.0f;
 constexpr float kNoteSize = 23.0f, kNoteLine = 1.45f;
 constexpr float kFootGap = 34.0f, kTestSize = 27.0f, kControlsSize = 23.0f, kControlsLine = 1.5f;
@@ -36,6 +39,7 @@ constexpr ImU32 kTitle = rgba(0xff, 0xd2, 0x3e);
 constexpr ImU32 kTitleShadow = rgba(0x7a, 0x4d, 0x00);
 constexpr ImU32 kSub = rgba(0xe8, 0xe2, 0xff);
 constexpr ImU32 kCardBg = rgba(16, 8, 40, 0.65f);
+constexpr ImU32 kFaceBg = rgba(16, 8, 40);
 constexpr ImU32 kKey = rgba(0xcf, 0xc6, 0xf5);
 constexpr ImU32 kNote = rgba(0xd9, 0xf2, 0xff);
 constexpr ImU32 kReady = rgba(0xb9, 0xff, 0xce);
@@ -118,6 +122,17 @@ void drawCard(const Painter& p, const PlayerPick& pick, const WeaponOption* weap
     const float right = to.x - p.px(kCardPadSide);
     float y = from.y + p.px(kCardPadTop);
     p.text(kTagSize, ImVec2(left, y), color, player == 0 ? "P1" : "P2", true);
+    // The character's portrait, as a medallion on the card's top edge so the rows keep their places. P2's face is
+    // mirrored so the two face each other.
+    {
+        const ImVec2 centre(right - p.px(kFaceRadius), from.y + p.px(kCardPadTop * 0.5f));
+        if (versusFaceLoaded(pick.character)) {
+            draw->AddCircleFilled(centre, p.px(kFaceRadius + 6.0f), kFaceBg);
+            drawFaceDisc(draw, centre, p.px(kFaceRadius), pick.character, player == 1);
+            draw->AddCircle(centre, p.px(kFaceRadius + 2.0f), pick.ready ? kReady : color, 0, p.px(kCardBorder));
+            draw->AddCircle(centre, p.px(kFaceRadius + 5.0f), kGold, 0, p.px(2.0f));
+        }
+    }
     y += p.px(kTagSize * 1.2f + kTagGap);
     for (const Row& row : rows) {
         const bool lit = !pick.ready && pick.row == row.row;

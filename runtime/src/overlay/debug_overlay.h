@@ -14,7 +14,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <future>
 
+#include "core/game_faces.h"
 #include "core/game_mode.h"
 #include "overlay/overlay_model.h"
 #include "render/present_overlay.h"
@@ -86,6 +88,10 @@ private:
     void focusChanged(bool any_visible);
     // The Local VS screen, once per frame between NewFrame and Render: F6, both pads, drawing and applying.
     void updateLocalVs();
+    // Loads the portraits from the game install on a worker thread, then uploads them with `cmd` (outside any
+    // rendering) and hands the texture to the panels. Renderer's thread only.
+    void updateFaces(VkCommandBuffer cmd);
+    void destroyFaces();
     void closeLocalVs();
     void updateRematch();
     void updateFlee();
@@ -167,6 +173,17 @@ private:
     // Renderer's thread only (the backends hold pointers into these).
     ImGuiContext* imgui_ = nullptr;
     VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
+    // The faces' texture. The staging buffer is released kFramesInFlight + 1 records after the upload.
+    std::future<std::optional<FaceAtlas>> faces_loading_;
+    bool faces_started_ = false;
+    VkImage faces_image_ = VK_NULL_HANDLE;
+    VmaAllocation faces_allocation_ = nullptr;
+    VkImageView faces_view_ = VK_NULL_HANDLE;
+    VkSampler faces_sampler_ = VK_NULL_HANDLE;
+    VkDescriptorSet faces_descriptor_ = VK_NULL_HANDLE;
+    VkBuffer faces_staging_ = VK_NULL_HANDLE;
+    VmaAllocation faces_staging_allocation_ = nullptr;
+    std::uint32_t faces_staging_records_ = 0;
     VkFormat color_format_ = VK_FORMAT_UNDEFINED;
     float scale_ = 1.0f;  // window scale at initialisation; the layout-unit to pixel ratio on macOS
     bool platform_backend_ = false;

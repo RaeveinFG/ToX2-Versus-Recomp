@@ -1180,6 +1180,41 @@ void resetVersusTopBar() {
 }
 
 namespace {
+std::uint64_t g_faces_texture = 0;
+std::uint32_t g_faces_present = 0;
+}  // namespace
+
+void setVersusFaces(std::uint64_t texture, std::uint32_t present) {
+    g_faces_texture = texture;
+    g_faces_present = present;
+}
+
+bool versusFaceLoaded(std::uint32_t character) {
+    return g_faces_texture != 0 && character >= 1 && character <= 10 &&
+           (g_faces_present & (1u << (character - 1))) != 0;
+}
+
+bool drawFaceDisc(ImDrawList* draw, ImVec2 centre, float radius, std::uint32_t character, bool mirrored) {
+    if (!versusFaceLoaded(character)) return false;
+    // The atlas holds portraits 00..09 side by side (portrait = character - 1), each 152x104. The circle shows a
+    // 100x100 square around the face; the face's horizontal centre in each picture, measured from the art.
+    constexpr std::array<float, 10> kFaceCentreX = {88, 70, 78, 72, 74, 64, 82, 70, 70, 78};
+    constexpr float kCount = 10.0f;
+    constexpr float kWidth = 152.0f;
+    constexpr float kSide = 100.0f;
+    const std::uint32_t face = character - 1;
+    const float left = std::clamp(kFaceCentreX[face] - kSide * 0.5f, 0.0f, kWidth - kSide);
+    const float u0 = (static_cast<float>(face) + left / kWidth) / kCount;
+    const float u1 = (static_cast<float>(face) + (left + kSide) / kWidth) / kCount;
+    const float v1 = kSide / 104.0f;
+    const ImVec2 uv0(mirrored ? u1 : u0, 0.0f);
+    const ImVec2 uv1(mirrored ? u0 : u1, v1);
+    draw->AddImageRounded(static_cast<ImTextureID>(g_faces_texture), ImVec2(centre.x - radius, centre.y - radius),
+                          ImVec2(centre.x + radius, centre.y + radius), uv0, uv1, IM_COL32_WHITE, radius);
+    return true;
+}
+
+namespace {
 
 // A cogwheel: `teeth` square teeth `depth` deep on a disc of radius `r`, as the clockwork HUD concept draws them.
 void drawGear(ImDrawList* draw, ImVec2 centre, float r, int teeth, float depth, ImU32 fill, ImU32 edge, float turn) {
@@ -1343,9 +1378,15 @@ void drawVersusTopBar(bool declined) {
                      ImGui::GetColorU32(rgb(kBronzeEdge)), 0.1f);
             draw->AddCircleFilled(medal, 70.0f * u, ImGui::GetColorU32(rgb(kDisc)));
             draw->AddCircle(medal, 70.0f * u, ImGui::GetColorU32(rgb(kGold)), 0, 4.0f * u);
-            draw->AddCircle(medal, 62.0f * u, ImGui::GetColorU32(rgb(kCyan, 0.6f)), 0, 1.5f * u);
-            // No portrait art yet: the player tag stands in the medallion.
-            text(34.0f * u, medal, ImGui::GetColorU32(rgb(0x9ca3af)), std::format("P{}", player + 1), 0.5f);
+            // The character's portrait from the player's own game files; the player tag when it is missing. P2's
+            // portrait is mirrored so the two look at each other.
+            {
+                const std::uint32_t character = found != actors.end() ? found->character : 0u;
+                if (!drawFaceDisc(draw, medal, 60.0f * u, character, !left)) {
+                    text(34.0f * u, medal, ImGui::GetColorU32(rgb(0x9ca3af)), std::format("P{}", player + 1), 0.5f);
+                }
+                draw->AddCircle(medal, 62.0f * u, ImGui::GetColorU32(rgb(kCyan, 0.6f)), 0, 1.5f * u);
+            }
 
             // Name, and HP at the bar's inner end, under the bar.
             const float line_y = 120.0f * u;

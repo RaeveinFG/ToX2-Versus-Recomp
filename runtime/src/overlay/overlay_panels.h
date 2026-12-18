@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
+#include "imgui.h"
 #include "overlay/local_vs_model.h"
 #include "overlay/overlay_model.h"
 
@@ -23,6 +25,12 @@ void drawPvpHud(const OverlayState& state);
 // between them. Its match settings are not shown: they are chosen before the battle.
 // declined: the players turned the rematch down; the bar says how to leave.
 void drawVersusTopBar(bool declined);
+// The characters' portraits as one texture laid out as core/game_faces.h's FaceAtlas; texture 0 until loaded.
+void setVersusFaces(std::uint64_t texture, std::uint32_t present);
+// Whether character `character`'s (1 Jude .. 9 Ludger) portrait is loaded.
+bool versusFaceLoaded(std::uint32_t character);
+// Draws that portrait clipped to a circle, mirrored left to right when asked. False when it is not loaded.
+bool drawFaceDisc(ImDrawList* draw, ImVec2 centre, float radius, std::uint32_t character, bool mirrored);
 // The rematch / reset prompt: each player's Yes/No choice (0 Yes, 1 No) and whether they confirmed it.
 // A big centred announcement over the arena ("K.O.", "ROUND 2", "FIGHT!").
 void drawRoundBanner(const char* text);
