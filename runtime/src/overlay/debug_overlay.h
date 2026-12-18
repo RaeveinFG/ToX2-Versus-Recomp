@@ -108,6 +108,12 @@ private:
     std::atomic<bool> local_vs_toggle_{false};
     std::atomic<bool> local_vs_open_{false};
     std::optional<LocalVsModel> local_vs_;
+    // Local VS asked for a battle: the 1v1 match starts once the battle has run for a moment (renderer's thread).
+    bool auto_match_pending_ = false;
+    std::optional<std::chrono::steady_clock::time_point> auto_match_battle_since_;
+    // Local VS emptied party positions 3 and 4: put back once its battle has been seen and is over.
+    bool party_restore_pending_ = false;
+    bool party_battle_seen_ = false;
     std::array<SelectInput, 2> local_vs_inputs_{};
     std::string local_vs_status_;
     std::optional<VersusEntryMenu> versus_entry_;

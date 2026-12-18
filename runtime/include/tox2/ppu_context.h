@@ -150,7 +150,9 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base);
 void tox2PadReadHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
 void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
 void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
-void tox2EquipTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
+void tox2FunctionTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
+// Research trace (TOX2_TRACE_FUNCTIONS=<addr>,<addr>,...): one bit per 4-byte code address; null while it is off.
+extern const uint32_t* tox2_function_trace_bits;
 [[noreturn]] void tox2Unhandled(Tox2PpuContext* ctx, uint8_t* base, uint32_t site, uint32_t word);
 [[noreturn]] void tox2Trap(Tox2PpuContext* ctx, uint8_t* base, uint32_t site);
 uint32_t tox2Lwarx(Tox2PpuContext* ctx, uint8_t* base, uint32_t ea);
@@ -328,9 +330,10 @@ TOX2_FORCEINLINE void tox2Enter(Tox2PpuContext* ctx, uint8_t* base, uint32_t add
     if (addr == 0x009b4408u) {
         tox2StageNameHook(ctx, base, addr);
     }
-    // Equip research (TOX2_TRACE_EQUIP=1): the four writers of the record's weapon-derived value (+0x6efc).
-    if (addr == 0x002435ccu || addr == 0x00243bacu || addr == 0x002477c8u || addr == 0x0025175cu) {
-        tox2EquipTraceHook(ctx, base, addr);
+    // Research trace of chosen functions (TOX2_TRACE_FUNCTIONS); one load and a branch while it is off.
+    if (tox2_function_trace_bits != NULL && addr < 0x01000000u &&
+        (tox2_function_trace_bits[addr >> 7] >> ((addr >> 2) & 31u) & 1u)) {
+        tox2FunctionTraceHook(ctx, base, addr);
     }
     tox2Loop(ctx, base);
 }

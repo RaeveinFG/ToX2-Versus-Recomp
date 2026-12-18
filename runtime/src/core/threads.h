@@ -662,6 +662,8 @@ inline std::atomic<bool> g_pvp_freeze{false};
 inline std::atomic<bool> g_pvp_reload_sites{false};
 inline std::atomic<bool> g_pvp_sideline{false};
 inline std::atomic<bool> g_pvp_hide_enemies{false};
+inline std::atomic<bool> g_pvp_place_p2{false};
+inline std::atomic<bool> g_pvp_local_vs_battle{false};
 inline std::atomic<std::uint32_t> g_pvp_hp_limit{0};
 inline std::atomic<bool> g_pvp_hp_refill{false};
 inline std::atomic<std::uint32_t> g_pvp_damage_percent{100};
@@ -744,6 +746,14 @@ inline void requestPvpHpRefill() { detail::g_pvp_hp_refill.store(true); }
 // Moves the enemies under the arena and freezes them there, out of sight.
 inline bool pvpHideEnemies() { return detail::g_pvp_hide_enemies.load(); }
 inline void setPvpHideEnemies(bool hide) { detail::g_pvp_hide_enemies.store(hide); }
+// Local VS only: on the next battle frame, Player 2 is put where the first enemy started, across from the party.
+// F3's match does not ask for this.
+inline void requestPvpPlaceP2() { detail::g_pvp_place_p2.store(true); }
+inline bool takePvpPlaceP2() { return detail::g_pvp_place_p2.exchange(false); }
+// Local VS asked for the coming battle: as each fighter other than the two players appears, it is moved far below
+// the arena, before the match freezes it (a frozen actor no longer shows a move).
+inline void setPvpLocalVsBattle(bool on) { detail::g_pvp_local_vs_battle.store(on); }
+inline bool pvpLocalVsBattle() { return detail::g_pvp_local_vs_battle.load(); }
 inline bool togglePvpHideEnemies() {
     setPvpHideEnemies(!pvpHideEnemies());
     return pvpHideEnemies();

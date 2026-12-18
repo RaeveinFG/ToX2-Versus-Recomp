@@ -21,6 +21,13 @@ void drawTrainerWindow();
 void drawPvpHud(const OverlayState& state);
 // F3: starts the 1v1 match as the PvP window's button does (in battle only), or ends a running one.
 void togglePvpMatch();
+// Local VS: whether a battle is running, and starting the 1v1 match the way F3 does (no effect outside battle).
+bool pvpInBattle();
+void startPvpMatch();
+// Local VS: empties party positions 3 and 4 for the coming battle, so only the two players fight, keeping the list
+// as it was; restoreLocalVsParty puts it back after the battle. False when the list could not be read or written.
+bool trimLocalVsParty();
+void restoreLocalVsParty();
 // Local VS: puts P1's character in party position 1 and P2's in position 2 (trading places with whoever held
 // them), raises both to the picked level and gives All Gear. Returns the reason when it could not, or nothing.
 // Keeps the Local VS rules in force after the pick: empties L1 artes added to Balanced Ludger. Cheap when no

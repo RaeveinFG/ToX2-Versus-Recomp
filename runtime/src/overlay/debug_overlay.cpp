@@ -9,6 +9,8 @@
 
 #include "core/game_mode.h"
 #include "core/guest_dump.h"
+#include "core/threads.h"
+#include "core/versus_title.h"
 #include "core/log.h"
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
@@ -433,6 +435,21 @@ void DebugOverlay::updateLocalVs() {
             local_vs_status_ = *error;
             local_vs_->unready();
         } else {
+            // Straight into the duel: the game's own start-battle command takes the fighters to the arena, and
+            // the match starts there by itself. The HUD keeps the renderer drawing through the load.
+            if (versusMode()) {
+                party_restore_pending_ = trimLocalVsParty();
+                party_battle_seen_ = false;
+                requestBattle(kLocalVsBattle);
+                setPvpLocalVsBattle(true);
+                // The arena's enemy is frozen and its logic position (hits, lock-on) kept below the arena from its
+                // first frame; the match would do both only a second later.
+                setPvpFreeze(true);
+                setPvpHideEnemies(true);
+                auto_match_pending_ = true;
+                auto_match_battle_since_.reset();
+                hud_visible_.store(true, std::memory_order_relaxed);
+            }
             closeLocalVs();
             return;
         }
@@ -472,6 +489,27 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
 
     // The match state is changed here, on the renderer's thread, where the PvP window changes it too.
     if (match_toggle_.exchange(false, std::memory_order_relaxed)) togglePvpMatch();
+    if (party_restore_pending_) {
+        if (pvpInBattle()) {
+            party_battle_seen_ = true;
+        } else if (party_battle_seen_) {
+            restoreLocalVsParty();
+            party_restore_pending_ = false;
+        }
+    }
+    if (auto_match_pending_) {
+        // The actors appear when the battle loads; F3's start needs them in place, so wait a little longer.
+        constexpr auto kSettle = std::chrono::seconds(1);
+        if (!pvpInBattle()) {
+            auto_match_battle_since_.reset();
+        } else if (!auto_match_battle_since_) {
+            auto_match_battle_since_ = std::chrono::steady_clock::now();
+        } else if (std::chrono::steady_clock::now() - *auto_match_battle_since_ >= kSettle) {
+            startPvpMatch();
+            auto_match_pending_ = false;
+            setPvpLocalVsBattle(false);
+        }
+    }
     if (takePvpHudWanted()) hud_visible_.store(true, std::memory_order_relaxed);
 
     // The HUD takes mouse input too, so ImGui has to count as focused while only the HUD is up.

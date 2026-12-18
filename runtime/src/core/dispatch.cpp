@@ -9,6 +9,7 @@
 #include <format>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #include "core/census.h"
@@ -242,20 +243,35 @@ static void traceNative(const Tox2PpuContext* ctx) {
                   static_cast<std::uint32_t>(ctx->gpr[5]));
 }
 
-// TOX2_TRACE_EQUIP=1: logs each entry of the record's weapon-derived writers with r3..r6, the caller and the last
-// function entries, to find the game's own equip path. A diagnostic; off by default.
-void tox2EquipTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
-    (void)base;
-    static const bool enabled = [] {
-        const char* value = std::getenv("TOX2_TRACE_EQUIP");  // NOLINT(concurrency-mt-unsafe): read once
-        return value != nullptr && value[0] == '1';
-    }();
-    if (!enabled) return;
+// TOX2_TRACE_FUNCTIONS=<hex addr>,<hex addr>,...: logs each entry of those functions with r3..r6, the caller and
+// the last function entries, the first 20 times per function. A research diagnostic; off by default.
+const uint32_t* tox2_function_trace_bits = []() -> const uint32_t* {
+    const char* value = std::getenv("TOX2_TRACE_FUNCTIONS");  // NOLINT(concurrency-mt-unsafe): read once at load
+    if (value == nullptr || value[0] == '\0') return nullptr;
+    static std::vector<uint32_t> bits(0x01000000u / 4u / 32u);
+    for (const char* p = value; *p != '\0';) {
+        char* end = nullptr;
+        const unsigned long addr = std::strtoul(p, &end, 16);
+        if (end == p) break;
+        if (addr < 0x01000000u) bits[addr >> 7] |= 1u << ((addr >> 2) & 31u);
+        p = *end == ',' ? end + 1 : end;
+    }
+    return bits.data();
+}();
+
+void tox2FunctionTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    if (addr == tox2::kBattleSwitch) tox2::logBattleSettings(ctx, base);
+    static std::mutex mutex;
+    static std::unordered_map<uint32_t, int> seen;
+    {
+        const std::lock_guard lock(mutex);
+        if (seen[addr]++ >= 20) return;
+    }
     std::string recent;
     for (std::uint32_t i = 2; i <= 9; ++i) {
         recent += std::format(" {:08x}", ctx->trace[(ctx->trace_pos - i) & (kTox2TraceSize - 1)]);
     }
-    tox2::logInfo("EQUIP fn_{:08x} lr {:#x} r3={:#x} r4={:#x} r5={:#x} r6={:#x} recent{}", addr,
+    tox2::logInfo("TRACEFN fn_{:08x} lr {:#x} r3={:#x} r4={:#x} r5={:#x} r6={:#x} recent{}", addr,
                   static_cast<std::uint32_t>(ctx->lr), static_cast<std::uint32_t>(ctx->gpr[3]),
                   static_cast<std::uint32_t>(ctx->gpr[4]), static_cast<std::uint32_t>(ctx->gpr[5]),
                   static_cast<std::uint32_t>(ctx->gpr[6]), recent);

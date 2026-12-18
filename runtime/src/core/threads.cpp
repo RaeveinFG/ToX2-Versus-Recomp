@@ -1,5 +1,6 @@
 // Guest threads (one host thread each), the guest lock, PPU slots, blocking waits and the supervisor.
 
+#include "core/versus_title.h"
 #include "core/threads.h"
 
 #include "core/game_mode.h"
@@ -1916,6 +1917,8 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
         // Hide: logic position and model-node height before the move.
         static std::array<std::array<std::uint32_t, 3>, kSlots> hiddenFrom{};
         static std::array<std::uint32_t, kSlots> hideFrames{};  // nonzero while hidden
+        // Each enemy's position when it was classified, before it moved: Local VS puts player 2 there.
+        static std::array<std::array<std::uint32_t, 3>, kSlots> spawnAt{};
         static std::array<std::uint32_t, kSlots> hiddenNode{};
         static std::array<std::uint32_t, kSlots> hiddenNodeY{};
         static std::array<bool, tox2::kPvpPartySlots> applied{};
@@ -1992,6 +1995,22 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 if (role[k] == 0u && faction != 0u && tox2Read32(base, slot) == vtable) {
                     role[k] = (k >= 2u && tox2Read32(base, slot + 0x34u) == 1u && (faction & kSideBit) == 0u) ? 2u : 1u;
                     tox2::logInfo("PVP: slot {} 0x{:x} classified {}", k, slot, role[k] == 2u ? "enemy" : "party");
+                    for (std::uint32_t a = 0; a < 3; a++) spawnAt[k][a] = tox2Read32(base, slot + 0xe8u + a * 4u);
+                    const bool player = k == tox2::pvpPlayer1Slot() || k == tox2::pvpPlayer2Slot();
+                    if (tox2::pvpLocalVsBattle() && !player) {
+                        // Moving it below the arena does not hold (the ground step puts it back), so it is shrunk out
+                        // of sight; it stays in the battle, which would end at once without an enemy.
+                        tox2::requestActorShrink(slot);
+                        tox2::logInfo("PVP: Local VS, slot {} shrunk out of sight", k);
+                    }
+                    // The first enemy's start is player 2's, from the first frame, across from player 1.
+                    static bool p2_started = false;
+                    if (!tox2::pvpLocalVsBattle()) p2_started = false;
+                    if (tox2::pvpLocalVsBattle() && role[k] == 2u && !p2_started) {
+                        tox2::requestActorMove(slotBase + tox2::pvpPlayer2Slot() * kSlotStride, spawnAt[k], slot);
+                        tox2::logInfo("PVP: Local VS, player 2 starts at enemy {}'s start, facing its way", k);
+                        p2_started = true;
+                    }
                     if (role[k] == 1u && k < tox2::kPvpPartySlots) originalPad[k] = tox2Read32(base, slot + 0x30u);
                 }
             }
@@ -2110,6 +2129,38 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 std::memcpy(&out, &y, sizeof out);
                 return out;
             };
+            // Local VS: Player 2 takes the first enemy's start position (its hide position when hidden), so the
+            // two players start on opposite sides of the arena.
+            if (tox2::takePvpPlaceP2()) {
+                // Both players start the match at full HP: the battle's opening can cost HP before any actor is
+                // seen. Full HP is the character record's +0x6ef4 (the game recomputes it each frame, gear included).
+                for (const std::uint32_t k : {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()}) {
+                    const std::uint32_t status = tox2Read32(base, slotBase + k * kSlotStride + 0x4cu);
+                    if (!rangeOk(status, 0x18u)) continue;
+                    const std::uint32_t character = tox2Read32(base, status + 0x08u);
+                    if (character < 1u || character > 9u) continue;
+                    const std::uint32_t record =
+                            tox2::kCharacterRecordFirst + (character - 1u) * tox2::kCharacterRecordStride;
+                    const std::uint32_t full = tox2Read32(base, record + 0x6ef4u);
+                    if (full == 0u || full > 99999u) continue;
+                    if (tox2Read32(base, status + 0x10u) < full) {
+                        tox2Write32(base, status + 0x10u, full);
+                        tox2::logInfo("PVP: Local VS, slot {} HP back to full ({}) for the start", k, full);
+                    }
+                }
+                // Local VS: player 2 goes to the first enemy's start, through the game's own position setter (a
+                // plain write is put back on the next frame). The enemies went below the arena when they appeared.
+                bool placed = false;
+                for (std::uint32_t k = 2; k < kSlots; k++) {
+                    if (role[k] != 2u) continue;
+                    if (!placed) {
+                        tox2::requestActorMove(slotBase + tox2::pvpPlayer2Slot() * kSlotStride, spawnAt[k]);
+                        tox2::logInfo("PVP: Local VS, player 2 placed at enemy {}'s start", k);
+                        placed = true;
+                    }
+                }
+                if (!placed) tox2::logInfo("PVP: Local VS, no enemy start to place player 2 at");
+            }
             for (std::uint32_t k = 2; k < kSlots; k++) {
                 if (role[k] != 2u) continue;
                 const std::uint32_t slot = slotBase + k * kSlotStride;

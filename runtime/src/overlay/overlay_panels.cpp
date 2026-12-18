@@ -790,6 +790,43 @@ void togglePvpMatch() {
     }
 }
 
+bool pvpInBattle() { return pvpBackend().inBattle(); }
+
+namespace {
+std::optional<std::vector<std::uint32_t>> g_party_before_trim;  // renderer's thread
+}  // namespace
+
+bool trimLocalVsParty() {
+    const std::optional<std::vector<std::uint32_t>> list = readPartyList();
+    if (!list || list->size() < 4) return false;
+    g_party_before_trim = list;
+    for (std::uint32_t position = 2; position < 4; ++position) {
+        if (!writePartyMember(position, 0)) return false;
+    }
+    logInfo("LOCALVS: party positions 3 and 4 emptied for the battle");
+    return true;
+}
+
+void restoreLocalVsParty() {
+    if (!g_party_before_trim) return;
+    const std::vector<std::uint32_t> list = *g_party_before_trim;
+    g_party_before_trim.reset();
+    for (std::uint32_t position = 2; position < 4 && position < list.size(); ++position) {
+        writePartyMember(position, list[position]);
+    }
+    logInfo("LOCALVS: party positions 3 and 4 restored");
+}
+
+void startPvpMatch() {
+    Tox2PvpBackend& backend = pvpBackend();
+    if (backend.matchRunning() || !backend.inBattle()) return;
+    backend.startMatch();
+    // The arena's one enemy only holds the battle open: out of sight, and its start is player 2's.
+    setPvpHideEnemies(true);
+    requestPvpPlaceP2();
+    logInfo("PVP: Local VS, 1v1 match on");
+}
+
 bool takePvpHudWanted() { return g_hud_wanted.exchange(false); }
 
 void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
