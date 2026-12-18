@@ -224,6 +224,9 @@ private:
 // The weapon table's file name, next to the game like the level table. tools/localvs/make_weapon_table.py makes it
 // from the player's own game files, because the weapon names are game text.
 inline constexpr const char* kLocalVsWeaponsFile = "localvs-weapons.txt";
+// The Versus build (see saveVersusBuild): written from the first save Local VS loads, then applied before each pick.
+// Delete it to make a new one from the loaded save. Game data: keep it local.
+inline constexpr const char* kVersusBuildFile = "versus-build.bin";
 // A character's weapon in the record: the item id 0x01000000 | item number at +0xf0. The game works out the
 // weapon's values from it every frame, so writing it equips the weapon.
 inline constexpr std::uint32_t kWeaponSlotOffset = 0xf0;

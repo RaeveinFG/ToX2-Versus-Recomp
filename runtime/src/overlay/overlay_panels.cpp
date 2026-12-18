@@ -571,6 +571,12 @@ bool applyVersusSkills(std::uint32_t character) {
 std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
     const std::optional<std::vector<std::uint32_t>> found = readPartyList();
     if (!found) return "Load a save first: the party list is not there yet.";
+    // Both players start from the same characters and bag: the Versus build, made from the first save Local VS loads.
+    // The picks below (level, weapon, skills) then go on top of it.
+    if (!std::filesystem::exists(kVersusBuildFile) && !saveVersusBuild(kVersusBuildFile)) {
+        return "The Versus build could not be made from this save.";
+    }
+    if (!applyVersusBuild(kVersusBuildFile, nullptr)) return "The Versus build could not be applied (see the log).";
     std::vector<std::uint32_t> list = *found;
     for (std::uint32_t position = 0; position < 2; ++position) {
         const std::uint32_t character = model.pick(static_cast<int>(position)).character;

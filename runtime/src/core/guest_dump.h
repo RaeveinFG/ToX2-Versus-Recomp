@@ -122,6 +122,14 @@ int levelCharactersTo(std::uint32_t level);
 // loaded meanwhile means the old values are not put back (takeMaxAcForgotten() reports that once).
 void setMaxAcChanged(bool changed);
 bool takeMaxAcForgotten();
+// The Versus build: the nine character records (without their trailing heap container) and the whole item table,
+// so two players start a Local VS match from identical characters whatever save each loaded. File layout: "X2VB",
+// a version word, then the records and the table as they sit in guest memory.
+// saveVersusBuild() writes the loaded save's records and items to `path`; applyVersusBuild() writes the file's into
+// memory (not to disk) and blocks saving until a save is loaded. Both are false (with a log line) when the records
+// or the item table are not there or the file does not check out. The hash covers the file's records and items.
+bool saveVersusBuild(const std::string& path);
+bool applyVersusBuild(const std::string& path, std::uint64_t* hash);
 // True while memory holds characters or items the loaded save does not have, so the game must not save.
 bool savingBlocked();
 // Called when the game loads a save: memory holds that save's own characters and items again.
