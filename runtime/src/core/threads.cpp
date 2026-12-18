@@ -1942,10 +1942,11 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
         static std::array<bool, tox2::kPvpPartySlots> wasDown{};
         static std::array<bool, tox2::kPvpPartySlots> koLatch{};  // a player knocked out and not yet standing
         static std::uint32_t fleeObject = 0;      // Local VS: the battle's flee object, see the flee below
-        static std::uint32_t recallChanceAt = 0;  // Local VS: Recall\'s chance in the skill table, see below
+        static std::uint32_t hudHiddenCount = 0;  // Local VS: game HUD objects made transparent last frame
+        static std::uint32_t recallChanceAt = 0;  // Local VS: Recall's chance in the skill table, see below
         static std::uint32_t recallChanceSaved = 0;
         static std::array<bool, tox2::kPvpPartySlots> reviveRequested{};  // Local VS: stand-up asked, not seen yet
-        static std::array<bool, tox2::kPvpPartySlots> loserFrozen{};      // Local VS: K.O.\'d loser held still
+        static std::array<bool, tox2::kPvpPartySlots> loserFrozen{};      // Local VS: K.O.'d loser held still
         static std::array<std::uint8_t, tox2::kPvpPartySlots> loserTick{};
         static std::array<bool, tox2::kPvpPartySlots> tpHeld{};  // Local VS: TP kept during the round intro
         static std::array<std::uint32_t, tox2::kPvpPartySlots> tpHeldAt{};
@@ -2051,6 +2052,68 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                                       (tox2Read32(base, fighter + 0x198u) & 0x2000000u) == 0u;
                 const std::uint32_t flags = tox2Read32(base, fighter + 0x1a0u);
                 if (standing && (flags & 0x40000u) != 0u) tox2Write32(base, fighter + 0x1a0u, flags & ~0x40000u);
+            }
+        }
+        if (actor == slotBase) {
+            // Local VS: the game's own battle HUD parts that the Versus HUD replaces or that do not apply are made
+            // transparent. 0x10d3df8 holds the battle scene (BTL::CScene); scene+0x74 is the interface manager
+            // (BTL::CInterface, vtable 0x10555c0), which holds each part: +0x98 party plates (CInterfacePartyStatus),
+            // +0xa4 arte names (CInterfaceMagicArtsInfo), +0xb0 link gauge (CInterfaceCSGauge), +0xcc transformation
+            // gauge (CInterfaceTransGauge). Each interface object's tree node is at +4 (payload at node+0, first
+            // child at node+0x24, next sibling at node+0x28); a BTL::CTask payload (vtable 0x1054348) leads on to
+            // its own node at +4. Interface objects (vtables 0x1055600..0x1056a00) keep a colour at +0x3c..+0x48 and
+            // an animated one at +0x54..+0x60 (fn_19ab1c fades +0x60); both alphas are written 0 every frame, so
+            // the parts keep updating but are not seen. Leaving the duel writes 1 back.
+            constexpr std::uint32_t kSceneRef = 0x010d3df8u;
+            constexpr std::uint32_t kInterfaceVtable = 0x010555c0u;
+            constexpr std::uint32_t kTaskVtable = 0x01054348u;
+            constexpr std::array<std::uint32_t, 4> kHiddenParts{0x98u, 0xa4u, 0xb0u, 0xccu};
+            const bool hide = tox2::pvpLocalVsDuel();
+            if (hide || hudHiddenCount != 0u) {
+                const std::uint32_t scene = tox2Read32(base, kSceneRef);
+                std::uint32_t manager = 0u;
+                if (scene != 0u && tox2::process().memory.isCommitted(scene, 0x80u)) {
+                    const std::uint32_t m = tox2Read32(base, scene + 0x74u);
+                    if (m != 0u && tox2::process().memory.isCommitted(m, 0xd0u) &&
+                        tox2Read32(base, m) == kInterfaceVtable)
+                        manager = m;
+                }
+                const std::uint32_t alpha = hide ? 0u : 0x3f800000u;
+                std::uint32_t touched = 0u;
+                std::array<std::uint32_t, 64> stack{};
+                std::size_t depth = 0;
+                for (std::size_t i = 0; manager != 0u && i < kHiddenParts.size(); ++i) {
+                    const std::uint32_t part = tox2Read32(base, manager + kHiddenParts[i]);
+                    if (part == 0u || !tox2::process().memory.isCommitted(part, 8u)) continue;
+                    stack[depth++] = tox2Read32(base, part + 4u);
+                    std::uint32_t visited = 0u;
+                    while (depth != 0u && visited < 600u) {
+                        const std::uint32_t node = stack[--depth];
+                        if (node == 0u || !tox2::process().memory.isCommitted(node, 0x30u)) continue;
+                        ++visited;
+                        const std::uint32_t payload = tox2Read32(base, node);
+                        if (payload != 0u && tox2::process().memory.isCommitted(payload, 0x64u)) {
+                            const std::uint32_t vtable = tox2Read32(base, payload);
+                            if (vtable >= 0x01055600u && vtable < 0x01056a00u) {
+                                tox2Write32(base, payload + 0x48u, alpha);
+                                tox2Write32(base, payload + 0x60u, alpha);
+                                ++touched;
+                            } else if (vtable == kTaskVtable && depth < stack.size()) {
+                                stack[depth++] = tox2Read32(base, payload + 4u);
+                            }
+                        }
+                        const std::uint32_t sibling = tox2Read32(base, node + 0x28u);
+                        const std::uint32_t child = tox2Read32(base, node + 0x24u);
+                        if (sibling != 0u && depth < stack.size() && node != tox2Read32(base, part + 4u))
+                            stack[depth++] = sibling;
+                        if (child != 0u && depth < stack.size()) stack[depth++] = child;
+                    }
+                    depth = 0;
+                }
+                if (hide && touched != hudHiddenCount)
+                    tox2::logInfo("PVP: Local VS, {} game HUD objects made transparent", touched);
+                if (!hide && hudHiddenCount != 0u) tox2::logInfo("PVP: game HUD shown again");
+                hudHiddenCount = hide ? touched : 0u;
             }
         }
         if (actor == slotBase && tox2::pvpLocalVsDuel()) {
