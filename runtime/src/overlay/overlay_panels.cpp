@@ -1347,16 +1347,9 @@ void drawVersusTopBar(bool declined) {
             // No portrait art yet: the player tag stands in the medallion.
             text(34.0f * u, medal, ImGui::GetColorU32(rgb(0x9ca3af)), std::format("P{}", player + 1), 0.5f);
 
-            // Name and AC ring, and HP at the bar's inner end, under the bar.
+            // Name, and HP at the bar's inner end, under the bar.
             const float line_y = 120.0f * u;
             text(26.0f * u, ImVec2(sx(225.0f), line_y), ImGui::GetColorU32(rgb(kText)), name, left ? 0.0f : 1.0f);
-            const ImVec2 name_size = face->CalcTextSizeA(26.0f * u, FLT_MAX, 0.0f, name.c_str());
-            if (found != actors.end()) {
-                const ImVec2 ring(sx(225.0f) + dir * (name_size.x + 26.0f * u), line_y);
-                draw->AddCircleFilled(ring, 15.0f * u, ImGui::GetColorU32(rgb(kDisc)));
-                draw->AddCircle(ring, 15.0f * u, ImGui::GetColorU32(rgb(kGold)), 0, 2.0f * u);
-                text(18.0f * u, ring, ImGui::GetColorU32(rgb(kGold)), std::format("{}", found->ac), 0.5f);
-            }
             const bool knocked_out = hp == 0 && found != actors.end();
             text(20.0f * u, ImVec2(sx(kInner) - dir * 24.0f * u, line_y),
                  ImGui::GetColorU32(knocked_out ? rgb(0xff5d5d) : rgb(0xd1d5db)),
@@ -1386,6 +1379,19 @@ void drawVersusTopBar(bool declined) {
                 }
                 text(18.0f * u, ImVec2(sx(60.0f), y - 18.0f * u), ImGui::GetColorU32(rgb(kCyanText)),
                      std::format("TP {}", tp), left ? 0.0f : 1.0f);
+                // AC in a medallion at the gauge's inner end; its gear teeth overlap the end of the last segment.
+                if (found != actors.end()) {
+                    const ImVec2 ac_medal(sx(652.0f), y + 13.0f * u);
+                    drawGear(draw, ac_medal, 52.0f * u, 16, 8.0f * u, ImGui::GetColorU32(rgb(kBronze)),
+                             ImGui::GetColorU32(rgb(kBronzeEdge)), 0.1f);
+                    draw->AddCircleFilled(ac_medal, 38.0f * u, ImGui::GetColorU32(rgb(kDisc)));
+                    draw->AddCircle(ac_medal, 38.0f * u, ImGui::GetColorU32(rgb(kGold)), 0, 3.5f * u);
+                    draw->AddCircle(ac_medal, 32.0f * u, ImGui::GetColorU32(rgb(kCyan, 0.6f)), 0, 1.4f * u);
+                    text(14.0f * u, ImVec2(ac_medal.x, ac_medal.y - 15.0f * u), ImGui::GetColorU32(rgb(kCyanText)),
+                         "AC", 0.5f);
+                    text(32.0f * u, ImVec2(ac_medal.x, ac_medal.y + 6.0f * u), ImGui::GetColorU32(rgb(kGold)),
+                         std::format("{}", found->ac), 0.5f);
+                }
             }
         }
 
