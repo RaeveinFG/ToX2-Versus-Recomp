@@ -1,6 +1,7 @@
 #include "overlay/local_vs_model.h"
 
 #include <charconv>
+#include <string>
 #include <system_error>
 #include <utility>
 
@@ -304,6 +305,90 @@ std::optional<VersusEntryChoice> VersusEntryMenu::apply(SelectAction action) {
         default: break;
     }
     return std::nullopt;
+}
+
+namespace {
+// The next entry of `options` after `value` in direction `step`, wrapping; the first entry when `value` is not one.
+template <std::size_t N>
+std::uint32_t stepOption(const std::array<std::uint32_t, N>& options, std::uint32_t value, int step) {
+    std::size_t index = 0;
+    for (std::size_t i = 0; i < N; ++i) {
+        if (options[i] == value) index = i;
+    }
+    return options[static_cast<std::size_t>(static_cast<int>(index) + static_cast<int>(N) + step) % N];
+}
+}  // namespace
+
+std::optional<RulesChoice> LocalVsRules::apply(SelectAction action) {
+    const auto move = [this](int delta) {
+        const int count = static_cast<int>(kRulesRowCount);
+        row_ = static_cast<RulesRow>((static_cast<int>(row_) + delta + count) % count);
+    };
+    switch (action) {
+        case SelectAction::Up: move(-1); break;
+        case SelectAction::Down: move(1); break;
+        case SelectAction::Left: change(-1); break;
+        case SelectAction::Right: change(1); break;
+        case SelectAction::Accept:
+            if (row_ == RulesRow::Continue) return RulesChoice::Continue;
+            move(1);
+            break;
+        case SelectAction::Back: return RulesChoice::Back;
+    }
+    return std::nullopt;
+}
+
+void LocalVsRules::change(int step) {
+    switch (row_) {
+        case RulesRow::Rounds: values_.rounds_to_win = values_.rounds_to_win == 2 ? 3 : 2; break;
+        case RulesRow::EvenStats: values_.even_stats = !values_.even_stats; break;
+        case RulesRow::Hp: values_.hp_limit = stepOption(kLocalVsHpLimits, values_.hp_limit, step); break;
+        case RulesRow::Damage:
+            values_.damage_percent = stepOption(kLocalVsDamagePercents, values_.damage_percent, step);
+            break;
+        case RulesRow::Tp: values_.infinite_tp = !values_.infinite_tp; break;
+        case RulesRow::Ac: values_.ac_limit = !values_.ac_limit; break;
+        case RulesRow::Continue: break;
+    }
+}
+
+const char* LocalVsRules::label(RulesRow row) {
+    switch (row) {
+        case RulesRow::Rounds: return "Rounds";
+        case RulesRow::EvenStats: return "Even Stats";
+        case RulesRow::Hp: return "HP";
+        case RulesRow::Damage: return "Damage";
+        case RulesRow::Tp: return "TP";
+        case RulesRow::Ac: return "AC";
+        case RulesRow::Continue: return "Continue";
+    }
+    return "?";
+}
+
+std::string LocalVsRules::valueText(RulesRow row) const {
+    switch (row) {
+        case RulesRow::Rounds: return values_.rounds_to_win == 2 ? "Best of 3" : "Best of 5";
+        case RulesRow::EvenStats: return values_.even_stats ? "On" : "Off";
+        case RulesRow::Hp: return values_.hp_limit == 0 ? "Full" : std::to_string(values_.hp_limit);
+        case RulesRow::Damage: return std::to_string(values_.damage_percent) + "%";
+        case RulesRow::Tp: return values_.infinite_tp ? "Infinite" : "Normal";
+        case RulesRow::Ac: return values_.ac_limit ? "Balance" : "Chaos";
+        case RulesRow::Continue: return "";
+    }
+    return "";
+}
+
+const char* LocalVsRules::note(RulesRow row) {
+    switch (row) {
+        case RulesRow::Rounds: return "Rounds a player must win to take the set.";
+        case RulesRow::EvenStats: return "P2's stats are set to P1's for the whole match.";
+        case RulesRow::Hp: return "Both fighters' HP: their own full HP, or capped at this value.";
+        case RulesRow::Damage: return "Every hit's damage, scaled. 100% is the game's damage.";
+        case RulesRow::Tp: return "Infinite: TP never drops below the most it has been this battle.";
+        case RulesRow::Ac: return "Balance: max 5 AC, crits and dodges add. Chaos: the game's own AC.";
+        case RulesRow::Continue: return "On to the character select.";
+    }
+    return "";
 }
 
 WeaponCatalog parseWeaponTable(std::string_view text, int* skipped) {

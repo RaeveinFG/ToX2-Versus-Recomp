@@ -309,8 +309,10 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
     if (!g_pad.overlay_held) entry.held_released = false;
     if (g_pad.releasing) {
         if (watchedButtonHeld()) {
-            // One change to "everything released" is reported, then len 0 until the buttons are up.
-            state = neutralPadState();
+            // One change to "everything released" is reported, then len 0 until the buttons are up. A scripted
+            // port keeps its script: it holds no host buttons, and the flee after the rematch prompt starts while
+            // the button that closed the prompt is still down.
+            if (!scripted) state = neutralPadState();
         } else {
             g_pad.releasing = false;
             for (Port& each : g_pad.ports) each.buffer_cleared = true;

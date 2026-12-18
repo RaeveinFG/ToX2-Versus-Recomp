@@ -168,8 +168,9 @@ void drawCard(const Painter& p, const PlayerPick& pick, const WeaponOption* weap
 
 }  // namespace
 
-void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std::string_view enter,
-                       std::string_view back, const LocalVsFonts& fonts) {
+void drawLocalVsScreen(const LocalVsModel& model, std::uint32_t rounds_to_win, const std::string& status,
+                       std::string_view enter, std::string_view back, const LocalVsFonts& fonts) {
+    const std::string rounds_line = std::format("Pick your fighter. Best of {}.", rounds_to_win * 2 - 1);
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     // Fit the 1240 px panel into narrow windows too.
     const float scale = std::min(viewport->Size.y / kLayoutHeight, viewport->Size.x / (kPanelWidth + 2.0f * kPadSide));
@@ -220,7 +221,7 @@ void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std
         x += p.width(kTitleSize, glyph, true) + p.px(kTitleSpacing);
     }
     y += p.px(kTitleSize * 1.15f + kSubGap);
-    y = p.centred(kSubSize, left, right, y, kSub, "Pick your fighter. Best of 5.");
+    y = p.centred(kSubSize, left, right, y, kSub, rounds_line.c_str());
     y += p.px(kColumnsGap);
 
     // The pad names are lower case ("circle"); the screen writes them like the game's own help line.
@@ -264,6 +265,88 @@ void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std
     const std::string buttons =
             std::format("{}: next / ready \xc2\xb7 {}: back, or leave from the top row \xc2\xb7 F6 closes",
                         capitalised(enter), back_name);
+    p.centred(kControlsSize, left, right, y, kSub, buttons.c_str(), false, kControlsLine);
+
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+}
+
+void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::string_view back,
+                      const LocalVsFonts& fonts) {
+    constexpr float kRulesWidth = 900.0f;
+    constexpr float kGap = 8.0f;
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float scale = std::min(viewport->Size.y / kLayoutHeight, viewport->Size.x / (kRulesWidth + 2.0f * kPadSide));
+    ImGui::SetNextWindowPos(viewport->Pos);
+    ImGui::SetNextWindowSize(viewport->Size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.043f, 0.02f, 0.114f, 0.88f));
+    ImGui::Begin("##localvsrules", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoInputs);
+    const Painter p(ImGui::GetWindowDrawList(), fonts, scale);
+    ImDrawList* draw = p.draw();
+
+    const float rows = static_cast<float>(kRulesRowCount) * (rowHeight() + kGap);
+    const float height = kPadTop + kTitleSize * 1.15f + kSubGap + kSubSize * 1.25f + kColumnsGap + rows + kFootGap +
+                         kNoteSize * kNoteLine + 12.0f + 2.0f * kControlsSize * kControlsLine + kPadBottom;
+    const ImVec2 from(viewport->Pos.x + (viewport->Size.x - p.px(kRulesWidth)) * 0.5f,
+                      viewport->Pos.y + std::max(0.0f, (viewport->Size.y - p.px(height)) * 0.5f));
+    const ImVec2 to(from.x + p.px(kRulesWidth), from.y + p.px(height));
+    for (int i = 3; i >= 1; --i) {
+        // A soft gold glow around the panel, as on the character select.
+        const float grow = p.px(6.0f * static_cast<float>(i));
+        draw->AddRect(ImVec2(from.x - grow, from.y - grow), ImVec2(to.x + grow, to.y + grow),
+                      rgba(0xff, 0xb6, 0x2e, 0.07f), p.px(kPanelRounding) + grow, 0, p.px(6.0f));
+    }
+    draw->AddRectFilled(from, to, kPanelBg, p.px(kPanelRounding));
+    draw->AddRect(from, to, kGold, p.px(kPanelRounding), 0, p.px(kPanelBorder));
+
+    const float left = from.x + p.px(kPadSide);
+    const float right = to.x - p.px(kPadSide);
+    float y = from.y + p.px(kPadTop);
+    p.centred(kTitleSize, left, right + p.px(3.0f), y + p.px(2.0f), kTitleShadow, "RULES", true);
+    y = p.centred(kTitleSize, left, right, y, kTitle, "RULES", true, 1.15f) + p.px(kSubGap);
+    y = p.centred(kSubSize, left, right, y, kSub, "Set the match, then pick your fighters.") + p.px(kColumnsGap);
+
+    for (std::size_t i = 0; i < kRulesRowCount; ++i) {
+        const auto row = static_cast<RulesRow>(i);
+        const bool lit = rules.row() == row;
+        const ImVec2 row_from(left, y);
+        const ImVec2 row_to(right, y + p.px(rowHeight()));
+        if (lit) {
+            draw->AddRectFilled(row_from, row_to, kSelectedBg, p.px(8.0f));
+            draw->AddRect(row_from, row_to, kGold, p.px(8.0f), 0, p.px(3.0f));
+        }
+        const float text_y = y + p.px(kRowPadY);
+        if (row == RulesRow::Continue) {
+            p.centred(kRowSize, left, right, text_y, lit ? kReady : kKey, LocalVsRules::label(row), true);
+        } else {
+            const float inset = p.px(kRowPadX + 10.0f);
+            p.text(kRowSize, ImVec2(left + inset, text_y), lit ? IM_COL32_WHITE : kKey, LocalVsRules::label(row), lit);
+            const std::string value = rules.valueText(row);
+            // Arrows show that left and right change the value.
+            const std::string shown = lit ? "<  " + value + "  >" : value;
+            p.text(kRowSize, ImVec2(right - inset - p.width(kRowSize, shown.c_str(), true), text_y), IM_COL32_WHITE,
+                   shown.c_str(), true);
+        }
+        y += p.px(rowHeight() + kGap);
+    }
+    y += p.px(kFootGap - kGap);
+    y = p.centred(kNoteSize, left, right, y, kNote, LocalVsRules::note(rules.row()), false, kNoteLine) + p.px(12.0f);
+
+    // The pad names are lower case ("circle"); the page writes them like the game's own help line.
+    const auto capitalised = [](std::string_view name) {
+        std::string text(name);
+        if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A');
+        return text;
+    };
+    y = p.centred(kControlsSize, left, right, y, kSub, "Either controller. Up/down: row \xc2\xb7 left/right: change",
+                  false, kControlsLine);
+    const std::string buttons =
+            std::format("{}: next \xc2\xb7 {}: leave \xc2\xb7 F6 closes", capitalised(enter), capitalised(back));
     p.centred(kControlsSize, left, right, y, kSub, buttons.c_str(), false, kControlsLine);
 
     ImGui::End();

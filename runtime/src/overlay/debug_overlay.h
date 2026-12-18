@@ -88,6 +88,9 @@ private:
     void focusChanged(bool any_visible);
     // The Local VS screen, once per frame between NewFrame and Render: F6, both pads, drawing and applying.
     void updateLocalVs();
+    // The rules page before the character select: either pad changes the rows; Continue writes them to the match
+    // settings, Back leaves Local VS. Returns true while the page is up.
+    bool updateLocalVsRules();
     // Loads the portraits from the game install on a worker thread, then uploads them with `cmd` (outside any
     // rendering) and hands the texture to the panels. Renderer's thread only.
     void updateFaces(VkCommandBuffer cmd);
@@ -122,6 +125,8 @@ private:
     std::atomic<bool> local_vs_toggle_{false};
     std::atomic<bool> local_vs_open_{false};
     std::optional<LocalVsModel> local_vs_;
+    std::optional<LocalVsRules> local_vs_rules_;  // the rules page, shown before the character select
+    std::uint32_t local_vs_rounds_to_win_ = 3;    // the rules page's Rounds, set when the match starts
     // Local VS asked for a battle: the 1v1 match starts once the battle has run for a moment (renderer's thread).
     bool auto_match_pending_ = false;
     std::optional<std::chrono::steady_clock::time_point> auto_match_battle_since_;

@@ -68,6 +68,18 @@ void recordVkResult(VkResult result) {
     g_first_vk_error.compare_exchange_strong(expected, result);
 }
 
+// The rules page's starting values: the match settings as they are now, and the Rounds Local VS last played.
+LocalVsRuleValues currentLocalVsRules(std::uint32_t rounds_to_win) {
+    LocalVsRuleValues values;
+    values.rounds_to_win = rounds_to_win;
+    values.even_stats = pvpEvenStats();
+    values.hp_limit = pvpHpLimit();
+    values.damage_percent = pvpDamagePercent();
+    values.infinite_tp = pvpInfiniteTp();
+    values.ac_limit = pvpAcLimit();
+    return values;
+}
+
 }  // namespace
 
 DebugOverlay::DebugOverlay(VkContext& context, OverlaySources sources)
@@ -587,6 +599,7 @@ void DebugOverlay::updateFlee() {
 
 void DebugOverlay::closeLocalVs() {
     local_vs_.reset();
+    local_vs_rules_.reset();
     local_vs_open_.store(false, std::memory_order_relaxed);
     setPadHeldByOverlay(false);
 }
@@ -649,6 +662,41 @@ void DebugOverlay::updateVersusEntry() {
     drawVersusEntryMenu(*versus_entry_, padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_);
 }
 
+bool DebugOverlay::updateLocalVsRules() {
+    if (!local_vs_rules_) return false;
+    const std::array<SelectSample, 2> samples = sampleSelectPads();
+    std::optional<RulesChoice> choice;
+    for (std::uint32_t port = 0; port < 2 && !choice; ++port) {
+        for (const SelectAction action : local_vs_inputs_[port].update(samples[port], SelectInput::Clock::now())) {
+            choice = local_vs_rules_->apply(action);
+            if (choice) break;
+        }
+    }
+    if (choice == RulesChoice::Back) {
+        logInfo("LOCALVS: left from the rules");
+        closeLocalVs();
+        return true;
+    }
+    if (choice == RulesChoice::Continue) {
+        const LocalVsRuleValues& rules = local_vs_rules_->values();
+        local_vs_rounds_to_win_ = rules.rounds_to_win;
+        setPvpEvenStats(rules.even_stats);
+        setPvpHpLimit(rules.hp_limit);
+        setPvpDamagePercent(rules.damage_percent);
+        setPvpInfiniteTp(rules.infinite_tp);
+        setPvpAcLimit(rules.ac_limit);
+        logInfo("LOCALVS: rules: best of {}, even stats {}, HP {}, damage {}%, TP {}, AC {}",
+                rules.rounds_to_win * 2 - 1, rules.even_stats ? "on" : "off", rules.hp_limit, rules.damage_percent,
+                rules.infinite_tp ? "infinite" : "normal", rules.ac_limit ? "balance" : "chaos");
+        local_vs_rules_.reset();
+        local_vs_inputs_ = {};  // the button that pressed Continue acts on the character select only after a new press
+        return false;
+    }
+    const DialogButtons buttons = dialogButtons();
+    drawLocalVsRules(*local_vs_rules_, padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_);
+    return true;
+}
+
 void DebugOverlay::updateLocalVs() {
     if (local_vs_toggle_.exchange(false, std::memory_order_relaxed)) {
         if (local_vs_) {
@@ -660,6 +708,7 @@ void DebugOverlay::updateLocalVs() {
             local_vs_->setWeapons(loadLocalVsWeapons());
             local_vs_inputs_ = {};  // buttons still down from the game act only after a new press
             local_vs_status_.clear();
+            local_vs_rules_.emplace(currentLocalVsRules(local_vs_rounds_to_win_));
             local_vs_open_.store(true, std::memory_order_relaxed);
             setPadHeldByOverlay(true);
         } else {
@@ -667,6 +716,7 @@ void DebugOverlay::updateLocalVs() {
         }
     }
     if (!local_vs_) return;
+    if (updateLocalVsRules()) return;
 
     // Each pad drives its own half: port 0 is P1, port 1 is P2 (--multi-pad order). The game sees neither while
     // the screen is up.
@@ -678,8 +728,10 @@ void DebugOverlay::updateLocalVs() {
     }
 
     if (local_vs_->cancelled()) {
-        logInfo("LOCALVS: left without picking");
-        closeLocalVs();
+        // Back from the top row returns to the rules; the picks are kept for when the players come back.
+        local_vs_->resume();
+        local_vs_rules_.emplace(currentLocalVsRules(local_vs_rounds_to_win_));
+        local_vs_inputs_ = {};
         return;
     }
     local_vs_->tick(LocalVsModel::Clock::now());
@@ -720,8 +772,8 @@ void DebugOverlay::updateLocalVs() {
         }
     }
     const DialogButtons buttons = dialogButtons();
-    drawLocalVsScreen(*local_vs_, local_vs_status_, padButtonName(buttons.enter), padButtonName(buttons.back),
-                      local_vs_fonts_);
+    drawLocalVsScreen(*local_vs_, local_vs_rounds_to_win_, local_vs_status_, padButtonName(buttons.enter),
+                      padButtonName(buttons.back), local_vs_fonts_);
 }
 
 void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) {
@@ -793,6 +845,8 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
             auto_match_battle_since_ = std::chrono::steady_clock::now();
         } else if (std::chrono::steady_clock::now() - *auto_match_battle_since_ >= kSettle) {
             startPvpMatch();
+            // The match starts as best of 3 (the trainer's default); Local VS plays what its rules page set.
+            setPvpRoundsToWin(local_vs_rounds_to_win_);
             startRoundIntro();
             auto_match_pending_ = false;
             setPvpLocalVsBattle(false);

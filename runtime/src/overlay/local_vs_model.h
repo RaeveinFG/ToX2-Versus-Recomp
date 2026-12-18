@@ -97,6 +97,8 @@ public:
     void unready();
     // A player backed out of the screen from the top row before being ready.
     bool cancelled() const { return cancelled_; }
+    // Back on the screen after leaving it (the rules page in between): the picks are kept.
+    void resume() { cancelled_ = false; }
 
 private:
     bool rowShown(const PlayerPick& pick, SelectRow row) const;
@@ -109,6 +111,45 @@ private:
     bool cancelled_ = false;
     bool started_ = false;
     std::optional<Clock::time_point> both_ready_since_;
+};
+
+// The match rules both players agree on before the character select. The values are the trainer's own match
+// settings (core/threads.h); the overlay reads them in when the page opens and writes them back on Continue.
+struct LocalVsRuleValues {
+    std::uint32_t rounds_to_win = 3;  // 2 best of 3, 3 best of 5
+    bool even_stats = false;
+    std::uint32_t hp_limit = 0;  // 0 none
+    std::uint32_t damage_percent = 100;
+    bool infinite_tp = false;
+    bool ac_limit = true;  // Balance; false is Chaos
+};
+inline constexpr std::array<std::uint32_t, 4> kLocalVsHpLimits = {0, 1000, 3000, 5000};
+inline constexpr std::array<std::uint32_t, 4> kLocalVsDamagePercents = {50, 100, 150, 200};
+
+enum class RulesRow : std::uint8_t { Rounds, EvenStats, Hp, Damage, Tp, Ac, Continue };
+inline constexpr std::size_t kRulesRowCount = 7;
+enum class RulesChoice : std::uint8_t { Continue, Back };
+
+class LocalVsRules {
+public:
+    explicit LocalVsRules(LocalVsRuleValues values = {}) : values_(values) {}
+    // Up/Down move between the rows, Left/Right change the value, Accept goes to the next row (on Continue it
+    // continues), Back leaves Local VS.
+    std::optional<RulesChoice> apply(SelectAction action);
+    RulesRow row() const { return row_; }
+    const LocalVsRuleValues& values() const { return values_; }
+
+    static const char* label(RulesRow row);
+    // The row's value as shown, empty for Continue.
+    std::string valueText(RulesRow row) const;
+    // One short line under the selected row.
+    static const char* note(RulesRow row);
+
+private:
+    void change(int step);
+
+    LocalVsRuleValues values_;
+    RulesRow row_ = RulesRow::Rounds;
 };
 
 // What one pad holds this frame, already reduced to the select's six inputs (d-pad or left stick, Cross, Circle).

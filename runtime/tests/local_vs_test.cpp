@@ -277,6 +277,45 @@ void weaponRowFollowsTheCharacter() {
     CHECK(model.pick(0).row == SelectRow::Ready);
 }
 
+void rulesRowsChangeAndContinue() {
+    using tox2::LocalVsRules;
+    using tox2::RulesChoice;
+    using tox2::RulesRow;
+    LocalVsRules rules;
+    CHECK(rules.values().rounds_to_win == 3);
+    rules.apply(SelectAction::Right);
+    CHECK(rules.values().rounds_to_win == 2);
+    CHECK(rules.valueText(RulesRow::Rounds) == "Best of 3");
+    // Accept moves down a row until Continue, where it continues.
+    rules.apply(SelectAction::Accept);
+    CHECK(rules.row() == RulesRow::EvenStats);
+    rules.apply(SelectAction::Down);
+    rules.apply(SelectAction::Left);  // HP wraps from Full to the highest cap
+    CHECK(rules.values().hp_limit == 5000);
+    rules.apply(SelectAction::Down);
+    rules.apply(SelectAction::Right);
+    CHECK(rules.values().damage_percent == 150);
+    rules.apply(SelectAction::Up);
+    rules.apply(SelectAction::Up);
+    rules.apply(SelectAction::Up);
+    CHECK(rules.row() == RulesRow::Rounds);
+    rules.apply(SelectAction::Up);  // wraps to Continue
+    CHECK(rules.row() == RulesRow::Continue);
+    CHECK(rules.apply(SelectAction::Accept) == RulesChoice::Continue);
+    CHECK(rules.apply(SelectAction::Back) == RulesChoice::Back);
+}
+
+void backFromTopRowResumes() {
+    tox2::LocalVsModel model;
+    model.apply(0, SelectAction::Right);
+    const std::uint32_t picked = model.pick(0).character;
+    model.apply(0, SelectAction::Back);
+    CHECK(model.cancelled());
+    model.resume();
+    CHECK(!model.cancelled());
+    CHECK(model.pick(0).character == picked);
+}
+
 int main() {
     startsOnDifferentCharacters();
     characterSkipsTheOtherPlayers();
@@ -292,6 +331,8 @@ int main() {
     ludgerL1Cleared();
     weaponTableParses();
     weaponRowFollowsTheCharacter();
+    rulesRowsChangeAndContinue();
+    backFromTopRowResumes();
     std::printf("local vs tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

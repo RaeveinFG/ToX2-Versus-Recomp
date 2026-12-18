@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -15,11 +16,16 @@ struct LocalVsFonts {
 };
 
 // The Local VS character select, full screen: P1's half on the left, P2's on the right, each driven by its own
-// pad. `status` is a line under the halves (an error from applying the picks), empty for none. `enter` and `back`
-// name the buttons that confirm and go back. Sized for the screen height (laid out at 1080p and scaled). Between
-// ImGui::NewFrame and ImGui::Render.
-void drawLocalVsScreen(const LocalVsModel& model, const std::string& status, std::string_view enter,
-                       std::string_view back, const LocalVsFonts& fonts);
+// pad. `rounds_to_win` sets the subtitle's "Best of N". `status` is a line under the halves (an error from applying the
+// picks), empty for none. `enter` and `back` name the buttons that confirm and go back. Sized for the screen height
+// (laid out at 1080p and scaled). Between ImGui::NewFrame and ImGui::Render.
+void drawLocalVsScreen(const LocalVsModel& model, std::uint32_t rounds_to_win, const std::string& status,
+                       std::string_view enter, std::string_view back, const LocalVsFonts& fonts);
+
+// The match rules page before the character select, drawn like the Local VS screen; either pad drives it.
+// Between ImGui::NewFrame and ImGui::Render.
+void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::string_view back,
+                      const LocalVsFonts& fonts);
 
 // The Versus menu that replaces the Download Shop (Local VS, Online greyed out, Back), drawn like the Local VS
 // screen. Between ImGui::NewFrame and ImGui::Render.
