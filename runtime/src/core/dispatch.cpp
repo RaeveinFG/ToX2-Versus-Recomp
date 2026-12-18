@@ -4,6 +4,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <cstdlib>
 #include <format>
 #include <string>
 #include <utility>
@@ -16,6 +18,7 @@
 #include "core/host_functions.h"
 #include "core/log.h"
 #include "core/threads.h"
+#include "core/versus_title.h"
 #include "tox2/ppu_context.h"
 
 namespace {
@@ -215,8 +218,37 @@ void tox2UnknownTarget(Tox2PpuContext* ctx, uint8_t* base, uint32_t target, uint
     // site with the registers as they are.
 }
 
+// TOX2_TRACE_NATIVES=1: logs the script VM's native calls (dispatcher fn_003f4110, call site 0x003f4370), the
+// first few calls of each native index with their first arguments. A diagnostic for finding which native does
+// what in the title menu; off by default.
+static bool traceNativesEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("TOX2_TRACE_NATIVES");  // NOLINT(concurrency-mt-unsafe): read once
+        return value != nullptr && value[0] == '1';
+    }();
+    return enabled;
+}
+
+static void traceNative(const Tox2PpuContext* ctx) {
+    constexpr std::uint32_t kNativeCount = 1537;
+    constexpr std::uint32_t kCallsLogged = 4;
+    static std::mutex mutex;
+    static std::array<std::uint32_t, kNativeCount> calls{};
+    const auto index = static_cast<std::uint32_t>(ctx->gpr[20]) >> 2;  // the dispatcher keeps index * 4 in r20
+    std::lock_guard lock(mutex);
+    if (index >= kNativeCount || calls[index]++ >= kCallsLogged) return;
+    tox2::logInfo("NATIVE #{} fn_{:08x} call {} r3={:#x} r4={:#x} r5={:#x}", index, ctx->jump_target, calls[index],
+                  static_cast<std::uint32_t>(ctx->gpr[3]), static_cast<std::uint32_t>(ctx->gpr[4]),
+                  static_cast<std::uint32_t>(ctx->gpr[5]));
+}
+
 // The musttail keeps dynamic transfers from adding a host frame per hop.
 void tox2Dispatch(Tox2PpuContext* __restrict ctx, uint8_t* __restrict base) {
+    if (ctx->jump_site == 0x003f4370u) {
+        // The title script's native calls: the Versus title changes, and the opt-in trace.
+        if (traceNativesEnabled()) traceNative(ctx);
+        if (tox2::handleScriptNative(ctx, base, static_cast<std::uint32_t>(ctx->gpr[20]) >> 2)) return;
+    }
     Tox2PpuFunc* f = tox2Lookup(ctx->jump_target);
     if (f != nullptr) {
         [[clang::musttail]] return f(ctx, base);
