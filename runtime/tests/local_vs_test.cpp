@@ -240,21 +240,21 @@ void versusEntryChoices() {
 void weaponTableParses() {
     int skipped = -1;
     const tox2::WeaponCatalog catalog = tox2::parseWeaponTable(
-            "# comment\n1 1 1 Iron Gauntlets\n3 1 0 Fist Guard\r\n18 2 0 Rapier\n139 2 1 Destiny Bringer\n"
+            "# comment\n1 1 1 Knuckle A\n3 1 0 Knuckle B\r\n18 2 0 Sword A\n139 2 1 Sword B\n"
             "zz 1 0 Bad\n5 12 0 Bad\n7 1 2 Bad\n8 1 0\n",
             &skipped);
     CHECK(skipped == 4);
     CHECK(catalog[1].options.size() == 2 && catalog[1].default_index == 0);
-    CHECK(catalog[1].options[1].number == 3 && catalog[1].options[1].name == "Fist Guard");
+    CHECK(catalog[1].options[1].number == 3 && catalog[1].options[1].name == "Knuckle B");
     CHECK(catalog[2].options.size() == 2 && catalog[2].default_index == 1);
-    CHECK(catalog[2].options[1].number == 0x139 && catalog[2].options[1].name == "Destiny Bringer");
+    CHECK(catalog[2].options[1].number == 0x139 && catalog[2].options[1].name == "Sword B");
     CHECK(catalog[9].options.empty());
 }
 
 void weaponRowFollowsTheCharacter() {
     tox2::WeaponCatalog catalog{};
-    catalog[1].options = {{1, "Iron Gauntlets"}, {3, "Fist Guard"}};
-    catalog[2].options = {{0x18, "Rapier"}, {0x19, "Saber"}, {0x1a, "Broad"}};
+    catalog[1].options = {{1, "Knuckle A"}, {3, "Knuckle B"}};
+    catalog[2].options = {{0x18, "Sword A"}, {0x19, "Sword C"}, {0x1a, "Sword D"}};
     catalog[2].default_index = 1;
     LocalVsModel model;
     model.setWeapons(catalog);
