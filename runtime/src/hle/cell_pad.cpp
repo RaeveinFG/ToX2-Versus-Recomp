@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <utility>
 #include <string_view>
 #include <utility>
 
@@ -101,6 +102,7 @@ struct Port {
     std::uint32_t port_status = 0;  // what the game was told: kStatusConnected | kStatusAssignChanges
     std::uint32_t setting = 0;      // kSettingPressOn | kSettingSensorOn
     bool buffer_cleared = true;     // the next GetData reports everything again
+    bool held_released = false;     // while the overlay holds the pads: the game has been shown all released
     std::array<std::uint16_t, kPadButtonCount> output{};  // button words the game has seen
     std::chrono::steady_clock::time_point last_sensor_update{};
 };
@@ -223,6 +225,10 @@ void padSetPortSetting(Tox2PpuContext* ctx, std::uint8_t*) {
 std::atomic<bool> g_boot_gate_open{false};
 // Set from the overlay's thread; the guest thread folds it into g_pad in padGetData.
 std::atomic<bool> g_overlay_holds_pad{false};
+// Ports 0 and 1's scripted buttons: bit 31 set while a script runs, digital1 in bits 0-15, digital2 in bits 16-30.
+std::array<std::atomic<std::uint32_t>, 2> g_pad_script{};
+// See setPadTransformBlock.
+std::atomic<std::uint32_t> g_pad_transform_block{0};
 std::chrono::steady_clock::time_point g_boot_gate_first_poll{};
 constexpr std::chrono::seconds kBootGateTimeout{30};
 
@@ -257,15 +263,50 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
             state = neutralPadState();
         }
     }
+    const std::uint32_t script = port < g_pad_script.size() ? g_pad_script[port].load() : 0u;
+    // A script runs even while the overlay holds the pads (the round start's taunt).
+    const bool scripted = (script & 0x80000000u) != 0u;
+    if (scripted) {
+        const auto digital1 = static_cast<std::uint16_t>(script & 0xffffu);
+        const auto digital2 = static_cast<std::uint16_t>((script >> 16) & 0x7fffu);
+        state = neutralPadState();
+        state.button[kPadButtonDigital1] = digital1;
+        state.button[kPadButtonDigital2] = digital2;
+        // Pressure words, CellPad order from word 8: right, left, up, down, triangle, circle, cross, square, L1,
+        // R1, L2, R2. The d-pad bits are 0x20 right, 0x80 left, 0x10 up, 0x40 down in digital1.
+        constexpr std::array<std::pair<std::uint16_t, std::size_t>, 4> kDpad{
+                {{0x20, 0}, {0x80, 1}, {0x10, 2}, {0x40, 3}}};
+        for (const auto& [bit, index] : kDpad) {
+            if ((digital1 & bit) != 0u) state.button[kPadButtonPressureFirst + index] = 0xff;
+        }
+        constexpr std::array<std::pair<std::uint16_t, std::size_t>, 8> kFace{
+                {{0x10, 4}, {0x20, 5}, {0x40, 6}, {0x80, 7}, {0x04, 8}, {0x08, 9}, {0x01, 10}, {0x02, 11}}};
+        for (const auto& [bit, index] : kFace) {
+            if ((digital2 & bit) != 0u) state.button[kPadButtonPressureFirst + index] = 0xff;
+        }
+    }
+    if ((g_pad_transform_block.load() & (1u << port)) != 0u) {
+        // L3 and R3 in digital1: 0x02 and 0x04.
+        constexpr std::uint16_t kSticks = 0x02u | 0x04u;
+        if ((state.button[kPadButtonDigital1] & kSticks) == kSticks) state.button[kPadButtonDigital1] &= ~kSticks;
+    }
     if (const bool held = g_overlay_holds_pad.load(); held != g_pad.overlay_held) {
         g_pad.overlay_held = held;
         if (!held) g_pad.releasing = true;
     }
-    if (g_pad.intercepted || g_pad.overlay_held) {
+    if (scripted) {
+        entry.held_released = false;  // when the script ends under a hold, the game is shown all released once
+    } else if (g_pad.overlay_held && !entry.held_released) {
+        // "No change" alone would leave the game on the last input it saw (a stick held keeps the fighter
+        // walking), so a held pad first reports everything released, once.
+        entry.held_released = true;
+        state = neutralPadState();
+    } else if (g_pad.intercepted || g_pad.overlay_held) {
         tox2Write32(base, data, kLenNoChange);
         ctx->gpr[3] = kCellOk;
         return;
     }
+    if (!g_pad.overlay_held) entry.held_released = false;
     if (g_pad.releasing) {
         if (watchedButtonHeld()) {
             // One change to "everything released" is reported, then len 0 until the buttons are up.
@@ -442,6 +483,17 @@ void setPadIntercepted(bool intercepted) {
 bool padIntercepted() { return g_pad.intercepted; }
 
 void setPadHeldByOverlay(bool held) { g_overlay_holds_pad.store(held); }
+
+void setPadTransformBlock(std::uint32_t ports) { g_pad_transform_block.store(ports); }
+
+void setPadScript(std::uint16_t digital1, std::uint16_t digital2) { setPadScriptOn(0, digital1, digital2); }
+
+void setPadScriptOn(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2) {
+    if (port >= g_pad_script.size()) return;
+    g_pad_script[port].store(digital1 == 0u && digital2 == 0u
+                                     ? 0u
+                                     : 0x80000000u | digital1 | (static_cast<std::uint32_t>(digital2 & 0x7fffu) << 16));
+}
 
 PadPortState pollHostPad(std::uint32_t port) { return provider().poll(port); }
 

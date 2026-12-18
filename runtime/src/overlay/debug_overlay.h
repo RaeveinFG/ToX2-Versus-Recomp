@@ -87,6 +87,14 @@ private:
     // The Local VS screen, once per frame between NewFrame and Render: F6, both pads, drawing and applying.
     void updateLocalVs();
     void closeLocalVs();
+    void updateRematch();
+    void updateFlee();
+    void updateTransformBlock();
+    void updateRoundFlow();
+    void startRoundIntro();
+    void endRoundFlow();
+    bool playersStanding() const;
+    const char* roundBanner();
     // The Versus menu, once per frame like updateLocalVs.
     void updateVersusEntry();
     // Reads both pads into the select inputs' samples.
@@ -114,6 +122,33 @@ private:
     // Local VS emptied party positions 3 and 4: put back once its battle has been seen and is over.
     bool party_restore_pending_ = false;
     bool party_battle_seen_ = false;
+    // A Local VS duel was asked for: its battle shows the fighting-game bar instead of the HUD, until it ends.
+    bool versus_duel_ = false;
+    bool versus_duel_seen_ = false;
+    std::optional<std::chrono::steady_clock::time_point> versus_duel_gone_since_;
+    // Rematch / reset prompt after a decided set: each player picks Yes (0) or No (1) and confirms. Both Yes start
+    // the next set from the starts; any No leaves the set decided (renderer's thread).
+    bool rematch_open_ = false;
+    bool rematch_declined_ = false;
+    std::array<int, 2> rematch_choice_{};
+    std::array<bool, 2> rematch_locked_{};
+    std::array<SelectInput, 2> rematch_inputs_{};
+    std::optional<std::chrono::steady_clock::time_point> set_decided_since_;
+    // No rematch: the battle is left through its own menu (triangle, d-pad left, circle on P1's pad), tried twice.
+    std::optional<std::chrono::steady_clock::time_point> flee_started_;
+    int flee_tries_ = 0;
+    int flee_snaps_ = 3;  // research snapshots taken in this flee
+    // Local VS rounds as in a fighting game: K.O., both back at their starts, ROUND n, FIGHT!; the pads are held
+    // from the K.O. until FIGHT! is over (renderer's thread).
+    // Ko: the K.O. banner, pads held. StandUp: both back at their starts, the loser standing up. Round: "ROUND n", both
+    // fighters taunt. Fight: "FIGHT!", then the pads are released.
+    enum class RoundPhase : std::uint8_t { None, Ko, StandUp, Round, Fight };
+    RoundPhase round_phase_ = RoundPhase::None;
+    bool round_taunt_logged_ = false;
+    std::chrono::steady_clock::time_point round_phase_since_{};
+    int round_score_seen_ = -1;
+    bool round_holds_pad_ = false;
+    std::string round_banner_;
     std::array<SelectInput, 2> local_vs_inputs_{};
     std::string local_vs_status_;
     std::optional<VersusEntryMenu> versus_entry_;

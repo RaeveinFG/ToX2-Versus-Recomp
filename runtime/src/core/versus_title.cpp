@@ -74,6 +74,7 @@ struct ActorMove {
     bool shrink = false;  // instead of a move: scale the model down out of sight
     std::array<std::uint32_t, 3> position{};
     std::uint32_t face_like = 0;
+    bool turn_around = false;
 };
 // The handle's scale, (x, y, z, 0): fn_0003903c / fn_0003908c. Not 0, which a matrix inverse would divide by.
 constexpr std::uint32_t kSetScaleOpd = 0x0105f6c8;
@@ -133,6 +134,15 @@ void runQueuedMove(Tox2PpuContext* ctx, std::uint8_t* base) {
             for (std::uint32_t i = 0; i < 4; ++i) rotation[i] = tox2Read32(base, own + (i * 4));
             const auto like = static_cast<std::uint32_t>(callGuestFunction(ctx, base, kGetRotationOpd, {like_handle}));
             for (std::uint32_t i = 0; i < 3; ++i) rotation[i] = tox2Read32(base, like + (i * 4));
+            if (move.turn_around) {
+                // The second value is the turn about the vertical axis (radians).
+                constexpr float kPi = 3.14159265f;
+                float yaw = bitsToFloat(rotation[1]) + kPi;
+                if (yaw > kPi) yaw -= 2.0f * kPi;
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &yaw, sizeof bits);
+                rotation[1] = bits;
+            }
             for (std::uint32_t i = 0; i < 4; ++i) tox2Write32(base, xyz + (i * 4), rotation[i]);
             callGuestFunction(ctx, base, kSetRotationOpd, {handle, xyz});
             logInfo("VERSUS: actor {:#x} turned to ({:.3f} {:.3f} {:.3f})", move.actor, bitsToFloat(rotation[0]),
@@ -220,10 +230,12 @@ void requestBattle(const BattleRequest& request) {
     logInfo("VERSUS: battle queued, encounter {:#x}", request[0]);
 }
 
-void requestActorMove(std::uint32_t actor, const std::array<std::uint32_t, 3>& position, std::uint32_t face_like) {
+void requestActorMove(std::uint32_t actor, const std::array<std::uint32_t, 3>& position, std::uint32_t face_like,
+                      bool turn_around) {
     {
         const std::lock_guard lock(g_battle_mutex);
-        g_moves_queued.push_back(ActorMove{.actor = actor, .position = position, .face_like = face_like});
+        g_moves_queued.push_back(
+                ActorMove{.actor = actor, .position = position, .face_like = face_like, .turn_around = turn_around});
     }
     g_move_pending = true;
 }

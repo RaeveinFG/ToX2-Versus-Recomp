@@ -333,6 +333,252 @@ const char* DebugOverlay::setUpContext() {
     return nullptr;
 }
 
+void DebugOverlay::updateRematch() {
+    const auto now = std::chrono::steady_clock::now();
+    const std::uint32_t to_win = pvpRoundsToWin();
+    const bool decided =
+            versus_duel_ && versus_duel_seen_ && pvpRounds() && (pvpScore(0) >= to_win || pvpScore(1) >= to_win);
+    if (!decided) {
+        set_decided_since_.reset();
+        rematch_declined_ = false;
+        if (rematch_open_) {
+            rematch_open_ = false;
+            setPadHeldByOverlay(false);
+        }
+        return;
+    }
+    if (!rematch_open_ && !rematch_declined_) {
+        // "P1 WINS" stays up alone for a moment before the prompt.
+        constexpr auto kResultShown = std::chrono::seconds(2);
+        if (!set_decided_since_) set_decided_since_ = now;
+        if (now - *set_decided_since_ < kResultShown) return;
+        rematch_open_ = true;
+        rematch_choice_ = {};
+        rematch_locked_ = {};
+        rematch_inputs_ = {};  // buttons still down from the fight act only after a new press
+        setPadHeldByOverlay(true);
+        logInfo("LOCALVS: rematch prompt open");
+    }
+    if (!rematch_open_) return;
+    // Port 0 answers for P1, port 1 for P2; the game sees neither pad while the prompt is up.
+    const std::array<SelectSample, 2> samples = sampleSelectPads();
+    for (std::uint32_t port = 0; port < 2; ++port) {
+        for (const SelectAction action : rematch_inputs_[port].update(samples[port], SelectInput::Clock::now())) {
+            if (action == SelectAction::Accept) {
+                rematch_locked_[port] = true;
+            } else if (action == SelectAction::Back) {
+                rematch_locked_[port] = false;
+            } else if (!rematch_locked_[port]) {
+                rematch_choice_[port] ^= 1;
+            }
+        }
+    }
+    if (!rematch_locked_[0] || !rematch_locked_[1]) return;
+    if (rematch_choice_[0] == 0 && rematch_choice_[1] == 0) {
+        resetPvpScore();
+        requestPvpRoundReset();
+        requestPvpPlaceBoth();
+        requestPvpReviveDowned();  // the last round's loser is still down: no Life Bottle in Local VS
+        logInfo("LOCALVS: rematch, both players said yes");
+    } else {
+        rematch_declined_ = true;
+        flee_started_ = std::chrono::steady_clock::now();
+        flee_tries_ = 1;
+        flee_snaps_ = 0;
+        logInfo("LOCALVS: no rematch, leaving the battle");
+    }
+    rematch_open_ = false;
+    setPadHeldByOverlay(false);
+}
+
+void DebugOverlay::startRoundIntro() {
+    round_phase_ = RoundPhase::Round;
+    round_phase_since_ = std::chrono::steady_clock::now();
+    if (!round_holds_pad_) {
+        round_holds_pad_ = true;
+        setPadHeldByOverlay(true);
+    }
+}
+
+void DebugOverlay::endRoundFlow() {
+    round_phase_ = RoundPhase::None;
+    setPvpTpHold(false);
+    setPadScriptOn(0, 0, 0);
+    setPadScriptOn(1, 0, 0);
+    if (round_holds_pad_) {
+        round_holds_pad_ = false;
+        // The rematch prompt holds the pads itself while it is open.
+        if (!rematch_open_) setPadHeldByOverlay(false);
+    }
+}
+
+bool DebugOverlay::playersStanding() const {
+    const std::vector<PvpActorInfo> actors = pvpSnapshot();
+    for (const std::uint32_t slot : {pvpPlayer1Slot(), pvpPlayer2Slot()}) {
+        const auto found = std::find_if(actors.begin(), actors.end(),
+                                        [slot](const PvpActorInfo& info) { return !info.enemy && info.slot == slot; });
+        if (found == actors.end() || found->hp == 0) return false;
+    }
+    return true;
+}
+
+void DebugOverlay::updateTransformBlock() {
+    // Ludger's transformation (L3 + R3) takes the other party members out of the fight, the opponent included, so a
+    // Local VS duel blocks it on the pad of whoever plays Ludger. Port n is player n + 1.
+    constexpr std::uint32_t kLudger = 9;
+    std::uint32_t ports = 0;
+    if (versus_duel_ && pvpInBattle()) {
+        const std::vector<PvpActorInfo> actors = pvpSnapshot();
+        for (std::uint32_t player = 0; player < 2; ++player) {
+            const std::uint32_t slot = player == 0 ? pvpPlayer1Slot() : pvpPlayer2Slot();
+            const auto found = std::find_if(actors.begin(), actors.end(), [slot](const PvpActorInfo& info) {
+                return !info.enemy && info.slot == slot;
+            });
+            if (found != actors.end() && found->character == kLudger) ports |= 1u << player;
+        }
+    }
+    setPadTransformBlock(ports);
+}
+
+void DebugOverlay::updateRoundFlow() {
+    if (!versus_duel_ || !versus_duel_seen_) {
+        if (round_phase_ != RoundPhase::None) endRoundFlow();
+        round_score_seen_ = -1;
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const std::uint32_t to_win = pvpRoundsToWin();
+    const int score = static_cast<int>(pvpScore(0) + pvpScore(1));
+    const bool decided = pvpScore(0) >= to_win || pvpScore(1) >= to_win;
+    if (round_score_seen_ < 0) round_score_seen_ = score;
+    if (score > round_score_seen_) {
+        // A round went to someone: K.O., and nobody moves until the next round starts. A decided set shows K.O.
+        // and then the result and the rematch prompt.
+        round_score_seen_ = score;
+        round_phase_ = RoundPhase::Ko;
+        round_phase_since_ = now;
+        if (!decided && !round_holds_pad_) {
+            round_holds_pad_ = true;
+            setPadHeldByOverlay(true);
+        }
+    } else if (score < round_score_seen_) {
+        // The score went back (rematch): the new set starts with its round 1.
+        round_score_seen_ = score;
+        startRoundIntro();
+    }
+    using std::chrono::milliseconds;
+    const auto in_phase = now - round_phase_since_;
+    // The taunt at "ROUND n" gives TP back: TP stays as it was until the pads are released.
+    setPvpTpHold(round_phase_ == RoundPhase::Round || round_phase_ == RoundPhase::Fight);
+    switch (round_phase_) {
+        case RoundPhase::None: break;
+        case RoundPhase::Ko:
+            if (decided) {
+                if (in_phase >= milliseconds(2000)) endRoundFlow();
+            } else if (in_phase >= milliseconds(2000)) {
+                // The loser lies until both are back at their starts, then stands up at full HP (as by Recall).
+                requestPvpPlaceBoth();
+                requestPvpReviveDowned();
+                round_phase_ = RoundPhase::StandUp;
+                round_phase_since_ = now;
+            }
+            break;
+        case RoundPhase::StandUp:
+            if ((in_phase >= milliseconds(1200) && playersStanding()) || in_phase >= milliseconds(6000)) {
+                round_phase_ = RoundPhase::Round;
+                round_phase_since_ = now;
+            }
+            break;
+        case RoundPhase::Round: {
+            // Both fighters taunt (L3, digital1 0x02) at the start of "ROUND n", as a fighting game's intro.
+            constexpr std::uint16_t kTaunt = 0x02;
+            // It starts a little into the banner, when the stand-up and the move back are done, and is held long enough
+            // for the game to read it as a press.
+            const bool taunting = in_phase >= milliseconds(400) && in_phase < milliseconds(700);
+            if (taunting && !round_taunt_logged_) {
+                round_taunt_logged_ = true;
+                tox2::logInfo("VERSUS: round intro taunt (L3 on both pads)");
+            } else if (!taunting) {
+                round_taunt_logged_ = false;
+            }
+            setPadScriptOn(0, taunting ? kTaunt : 0, 0);
+            setPadScriptOn(1, taunting ? kTaunt : 0, 0);
+            if (in_phase >= milliseconds(1500)) {
+                round_phase_ = RoundPhase::Fight;
+                round_phase_since_ = now;
+            }
+            break;
+        }
+        case RoundPhase::Fight:
+            if (in_phase >= milliseconds(800)) endRoundFlow();
+            break;
+    }
+}
+
+const char* DebugOverlay::roundBanner() {
+    switch (round_phase_) {
+        case RoundPhase::Ko:
+        case RoundPhase::StandUp: return "K.O.";
+        case RoundPhase::Round:
+            round_banner_ = std::format("ROUND {}", round_score_seen_ + 1);
+            return round_banner_.c_str();
+        case RoundPhase::Fight: return "FIGHT!";
+        case RoundPhase::None: break;
+    }
+    return nullptr;
+}
+
+void DebugOverlay::updateFlee() {
+    if (!flee_started_) return;
+    if (!versus_duel_) {
+        setPadScript(0, 0);
+        flee_started_.reset();
+        return;
+    }
+    using std::chrono::milliseconds;
+    const auto at = std::chrono::steady_clock::now() - *flee_started_;
+    // Each press is held for 150 ms, with time for the menu to open and move between them.
+    constexpr std::uint16_t kLeft = 0x80;      // digital1
+    constexpr std::uint16_t kTriangle = 0x10;  // digital2
+    constexpr std::uint16_t kCircle = 0x20;    // digital2
+    if (at < milliseconds(150)) {
+        setPadScript(0, kTriangle);
+    } else if (at >= milliseconds(600) && at < milliseconds(750)) {
+        setPadScript(kLeft, 0);
+    } else if (at >= milliseconds(1100) && at < milliseconds(1250)) {
+        setPadScript(0, kCircle);
+    } else {
+        setPadScript(0, 0);
+    }
+    // Research (TOX2_FLEE_SNAPS=1): three snapshots while the escape bar fills, to find its counter.
+    if (std::getenv("TOX2_FLEE_SNAPS") != nullptr) {  // NOLINT(concurrency-mt-unsafe): only read, never set
+        for (int i = 0; i < 3; ++i) {
+            const auto when = milliseconds(2000 + 700 * i);
+            if (flee_snaps_ == i && at >= when) {
+                requestGuestSnapshot();
+                flee_snaps_++;
+                logInfo("LOCALVS: flee snapshot {}", i + 1);
+            }
+        }
+    }
+    // The flee bar fills by itself; still in battle after 12 s, the menu is tried once more. After the last try
+    // the 10 s check above decides when the battle is over.
+    constexpr auto kRetry = std::chrono::seconds(12);
+    if (at >= kRetry) {
+        // Fighters still there: the battle goes on, so the menu is tried again. Gone: the flee worked (or a menu
+        // is open), and no more buttons are pressed, which in the field would work the field menu.
+        if (flee_tries_ < 2 && pvpInBattle()) {
+            flee_tries_++;
+            flee_started_ = std::chrono::steady_clock::now();
+            logInfo("LOCALVS: still in the battle, fleeing again");
+        } else {
+            flee_started_.reset();
+            setPadScript(0, 0);
+            logInfo("LOCALVS: flee done ({} tries)", flee_tries_);
+        }
+    }
+}
+
 void DebugOverlay::closeLocalVs() {
     local_vs_.reset();
     local_vs_open_.store(false, std::memory_order_relaxed);
@@ -401,7 +647,9 @@ void DebugOverlay::updateLocalVs() {
     if (local_vs_toggle_.exchange(false, std::memory_order_relaxed)) {
         if (local_vs_) {
             closeLocalVs();
-        } else if (versusMode()) {
+        } else if (versusMode() && !pvpInBattle()) {
+            // Not during a battle: Ready would queue a second battle on top of the running one, and the game
+            // freezes in the battle transition.
             local_vs_.emplace();
             local_vs_->setWeapons(loadLocalVsWeapons());
             local_vs_inputs_ = {};  // buttons still down from the game act only after a new press
@@ -438,6 +686,10 @@ void DebugOverlay::updateLocalVs() {
             // Straight into the duel: the game's own start-battle command takes the fighters to the arena, and
             // the match starts there by itself. The HUD keeps the renderer drawing through the load.
             if (versusMode()) {
+                // A new duel starts from nothing: no match or score left from the last one.
+                endPvpMatch();
+                resetPvpScore();
+                rematch_declined_ = false;
                 party_restore_pending_ = trimLocalVsParty();
                 party_battle_seen_ = false;
                 requestBattle(kLocalVsBattle);
@@ -446,7 +698,14 @@ void DebugOverlay::updateLocalVs() {
                 // first frame; the match would do both only a second later.
                 setPvpFreeze(true);
                 setPvpHideEnemies(true);
+                // Local VS rounds restart from the start positions, so the winner does not need to back off; the
+                // trainer keeps its own setting.
+                setPvpBackOff(false);
                 auto_match_pending_ = true;
+                versus_duel_ = true;
+                setPvpLocalVsDuel(true);
+                versus_duel_seen_ = false;
+                resetVersusTopBar();
                 auto_match_battle_since_.reset();
                 hud_visible_.store(true, std::memory_order_relaxed);
             }
@@ -492,9 +751,30 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
     if (party_restore_pending_) {
         if (pvpInBattle()) {
             party_battle_seen_ = true;
-        } else if (party_battle_seen_) {
+        } else if (party_battle_seen_ && !versus_duel_) {  // after the duel's own 2 s check
             restoreLocalVsParty();
             party_restore_pending_ = false;
+        }
+    }
+    if (versus_duel_) {
+        // The battle counts as over after 10 s without fighters: the battle menu also hides them (the actors stop
+        // while it is open), and a short look at it must not end the match. While the flee runs it is never over
+        // by this check. The match settings stay out of the field afterwards: they belong before the battle.
+        constexpr auto kOver = std::chrono::seconds(10);
+        const auto clock_now = std::chrono::steady_clock::now();
+        if (pvpInBattle() || flee_started_) {
+            if (pvpInBattle()) versus_duel_seen_ = true;
+            versus_duel_gone_since_.reset();
+        } else if (versus_duel_seen_) {
+            if (!versus_duel_gone_since_) versus_duel_gone_since_ = clock_now;
+            if (clock_now - *versus_duel_gone_since_ >= kOver) {
+                versus_duel_ = false;
+                setPvpLocalVsDuel(false);
+                versus_duel_gone_since_.reset();
+                endPvpMatch();
+                resetPvpScore();
+                hud_visible_.store(false, std::memory_order_relaxed);
+            }
         }
     }
     if (auto_match_pending_) {
@@ -506,10 +786,15 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
             auto_match_battle_since_ = std::chrono::steady_clock::now();
         } else if (std::chrono::steady_clock::now() - *auto_match_battle_since_ >= kSettle) {
             startPvpMatch();
+            startRoundIntro();
             auto_match_pending_ = false;
             setPvpLocalVsBattle(false);
         }
     }
+    updateRematch();
+    updateFlee();
+    updateRoundFlow();
+    updateTransformBlock();
     if (takePvpHudWanted()) hud_visible_.store(true, std::memory_order_relaxed);
 
     // The HUD takes mouse input too, so ImGui has to count as focused while only the HUD is up.
@@ -556,7 +841,16 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
             drawTrainerWindow();
         }
     }
-    if (hudVisible()) drawPvpHud(state_);
+    if (versus_duel_) {
+        // During the duel only its own bar, and not while the battle menu hides the fighters.
+        if (versus_duel_seen_ && pvpInBattle()) {
+            drawVersusTopBar(rematch_declined_);
+            if (const char* banner = roundBanner()) drawRoundBanner(banner);
+            if (rematch_open_) drawRematchPrompt(rematch_choice_, rematch_locked_);
+        }
+    } else if (hudVisible()) {
+        drawPvpHud(state_);
+    }
     ImGui::Render();
 
     VkRenderingAttachmentInfo color{};

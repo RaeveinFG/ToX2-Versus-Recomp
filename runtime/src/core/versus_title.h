@@ -28,7 +28,9 @@ void requestTestBattle();
 // Any thread: queue moving an actor to (x, y, z), given as float bits; the next script native on the game thread
 // does it through the game's own position setter, so the move sticks.
 // With face_like set, the actor also takes that actor's facing (research: see runQueuedMove).
-void requestActorMove(std::uint32_t actor, const std::array<std::uint32_t, 3>& position, std::uint32_t face_like = 0);
+// turn_around: face the opposite way of face_like (player 1 facing the enemy's start, at a rematch).
+void requestActorMove(std::uint32_t actor, const std::array<std::uint32_t, 3>& position, std::uint32_t face_like = 0,
+                      bool turn_around = false);
 // Any thread: queue shrinking an actor out of sight (its model scale), on the game thread like a move.
 void requestActorShrink(std::uint32_t actor);
 // Game thread, from the script dispatcher: start the queued battle through the game's own script command.

@@ -198,6 +198,14 @@ bool padIntercepted();
 // The same hold for an overlay screen that reads both pads itself (Local VS): while on, the game sees no input, and
 // when it ends the release phase above applies. Any thread (atomic); the guest's next cellPadGetData picks it up.
 void setPadHeldByOverlay(bool held);
+// Buttons the runtime presses on port 0 in place of the player (Local VS's flee after a declined rematch):
+// digital1 and digital2 as CellPadData words 2 and 3. 0 and 0 give port 0 back to its pad.
+void setPadScript(std::uint16_t digital1, std::uint16_t digital2);
+// The same on port 0 or 1; it also runs while the overlay holds the pads.
+void setPadScriptOn(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2);
+// Ports (bit n = port n) on which L3 and R3 held together reach the game as both released: Local VS blocks Ludger's
+// transformation, which takes the opponent out of the fight. Any thread (atomic).
+void setPadTransformBlock(std::uint32_t ports);
 
 // The provider's state of `port` without touching what the game was told (no change detection, no
 // connect/assign flags). For system dialogs that read the host pad directly. Under the kernel lock.
