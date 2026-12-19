@@ -530,8 +530,8 @@ void enforceLocalVsLocks() {
 
 // Versus plays every character with the same skill rules (RaeveinFG's balance list, 2026-12-18). Set skills are one bit
 // per skill id in the character record from +0x4590, the same ids for every character (found by switching each
-// skill in the menu between two snapshots). Step Guard (+0x459c 0x00000200) is left as each save has it: it is
-// meant for some characters only, not decided yet.
+// skill in the menu between two snapshots). Step Guard is on for everyone (2026-12-19); its guard point is meant for
+// Gaius and Alvin only, which is not built yet.
 namespace {
 
 struct SkillBit {
@@ -539,9 +539,10 @@ struct SkillBit {
     std::uint32_t mask;
     bool on;
 };
-constexpr std::array<SkillBit, 8> kVersusSkills{{
+constexpr std::array<SkillBit, 9> kVersusSkills{{
         {0x4598u, 0x00020000u, true},   // Combo Siphon: TP back from long combos
         {0x45b4u, 0x04000000u, false},  // Damage Control off: its 30% knockback immunity makes combos random
+        {0x459cu, 0x00000200u, true},   // Step Guard
         {0x459cu, 0x00000800u, true},   // Long Step
         {0x459cu, 0x00000100u, true},   // Cross Counter
         {0x45acu, 0x01000000u, true},   // Guard Plus
@@ -786,9 +787,12 @@ public:
     void setFreezeEnemies(bool freeze) override { setPvpFreeze(freeze); }
     bool sideline() const override { return pvpSideline(); }
     void setSideline(bool sideline) override { setPvpSideline(sideline); }
+    // Local VS and Training set both themselves and have only the two fighters in the party.
+    bool showDuelSwitches() const override { return !pvpLocalVsDuel(); }
     void drawRules(const pvp::Theme& theme) override {
         // Training: the opponent's behaviour and the position reset (also on F7).
         if (pvpTraining()) {
+            ImGui::SeparatorText("Training Settings");
             pvp::rowLabel("Opponent");
             constexpr std::array<std::pair<std::uint32_t, const char*>, 3> kBehaviours{
                     {{kTrainingStand, "Stand##training"},
@@ -831,6 +835,18 @@ public:
             if (pvp::toggle(theme, "trainingtp", pvpInfiniteTp())) setPvpInfiniteTp(!pvpInfiniteTp());
             pvp::rowLabel("AC Limit");
             if (pvp::toggle(theme, "trainingac", pvpAcLimit())) setPvpAcLimit(!pvpAcLimit());
+            // Training only: the max AC to practise with (Local VS uses 6 plus 2 per round lost).
+            pvp::rowLabel("Max AC");
+            for (std::size_t i = 0; i < kTrainingMaxAcChoices.size(); ++i) {
+                if (i != 0) ImGui::SameLine();
+                const std::uint32_t ac = kTrainingMaxAcChoices[i];
+                const std::string label =
+                        ac == 0 ? std::string("Infinite##trainingmaxac") : std::format("{}##trainingmaxac", ac);
+                if (pvp::choice(theme, label.c_str(), trainingMaxAc() == ac)) {
+                    setTrainingMaxAc(ac);
+                    logInfo("TRAINING: max AC {}", ac == 0 ? std::string("Infinite") : std::to_string(ac));
+                }
+            }
             // The same as F7: both back at their starts, revived and refilled.
             pvp::rowLabel("Positions");
             if (pvp::choice(theme, "Reset (F7)##training", false)) {
@@ -1239,7 +1255,9 @@ void drawPvpHud(const OverlayState& state) {
         if (pvp::choice(theme, "Chaos##hudac", !pvpAcLimit())) setPvpAcLimit(false);
         ImGui::SameLine();
         if (pvpAcLimit()) {
-            ImGui::TextColored(rgb(kHudMuted), "max %u, crits and dodges add", static_cast<unsigned>(kPvpMaxAc));
+            ImGui::TextColored(rgb(kHudMuted), "max %u (Local VS %u, +%u per round lost), crits and dodges add",
+                               static_cast<unsigned>(kPvpMaxAc), static_cast<unsigned>(kLocalVsStartAc),
+                               static_cast<unsigned>(kLocalVsAcPerLostRound));
         } else {
             ImGui::TextColored(rgb(kHudMuted), "weapon AC, guard AC");
         }

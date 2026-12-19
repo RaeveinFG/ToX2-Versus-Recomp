@@ -252,6 +252,7 @@ PresentOverlayRequests DebugOverlay::onFlip(const PresentFrameInfo& info) {
         local_vs_after_load_.reset();
         writeLocalVsSave(lastListLoadPick());
         if (!localVsOpen() && versusMode()) {
+            field_entry_picked_ = true;  // picked in the title's Versus menu: no field menu
             local_vs_open_.store(true, std::memory_order_relaxed);
             local_vs_toggle_.store(true, std::memory_order_relaxed);
         }
@@ -709,7 +710,8 @@ std::array<SelectSample, 2> DebugOverlay::sampleSelectPads() const {
 }
 
 void DebugOverlay::updateVersusEntry() {
-    if (!versusEntryRequested()) {
+    const bool field = field_entry_ && !versusEntryRequested();
+    if (!versusEntryRequested() && !field) {
         if (versus_entry_) {
             versus_entry_.reset();
             setPadHeldByOverlay(false);
@@ -729,6 +731,22 @@ void DebugOverlay::updateVersusEntry() {
             choice = versus_entry_->apply(action);
             if (choice) break;
         }
+    }
+    if (choice && field) {
+        // From the field: open the picked screen now (the save is loaded), or close on Back.
+        field_entry_ = false;
+        versus_entry_.reset();
+        setPadHeldByOverlay(false);
+        if (*choice == VersusEntryChoice::Back) {
+            local_vs_open_.store(false, std::memory_order_relaxed);
+            logInfo("VERSUS: field menu -> back");
+            return;
+        }
+        training_ = *choice == VersusEntryChoice::Training;
+        field_entry_picked_ = true;
+        local_vs_toggle_.store(true, std::memory_order_relaxed);
+        logInfo("VERSUS: field menu -> {}", training_ ? "Training" : "Local VS");
+        return;
     }
     if (choice) {
         const bool local_vs = *choice != VersusEntryChoice::Back;
@@ -751,7 +769,8 @@ void DebugOverlay::updateVersusEntry() {
         return;
     }
     const DialogButtons buttons = dialogButtons();
-    drawVersusEntryMenu(*versus_entry_, padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_);
+    drawVersusEntryMenu(*versus_entry_, padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_,
+                        field);
 }
 
 bool DebugOverlay::updateLocalVsRules() {
@@ -903,7 +922,16 @@ void DebugOverlay::updateLocalVs() {
     if (local_vs_toggle_.exchange(false, std::memory_order_relaxed)) {
         if (local_vs_) {
             closeLocalVs();
+        } else if (field_entry_) {
+            // F6 again while the field menu is up closes it.
+            field_entry_ = false;
+            local_vs_open_.store(false, std::memory_order_relaxed);
+        } else if (versusMode() && !pvpInBattle() && !field_entry_picked_) {
+            // F6 in the field: the Versus menu first (Local VS or Training), drawn by updateVersusEntry.
+            field_entry_ = true;
+            local_vs_open_.store(true, std::memory_order_relaxed);
         } else if (versusMode() && !pvpInBattle()) {
+            field_entry_picked_ = false;
             // Not during a battle: Ready would queue a second battle on top of the running one, and the game
             // freezes in the battle transition.
             local_vs_.emplace();

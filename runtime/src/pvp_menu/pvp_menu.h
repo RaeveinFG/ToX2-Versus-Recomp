@@ -99,6 +99,8 @@ public:
     virtual void setFreezeEnemies(bool freeze) = 0;
     virtual bool sideline() const = 0;
     virtual void setSideline(bool sideline) = 0;
+    // False hides the Freeze Enemies and Solo Duel switches (a mode that sets both itself).
+    virtual bool showDuelSwitches() const { return true; }
 
     // The match controls (Start/End, freeze, sideline) work in this game. A backend still being researched
     // returns false: they are drawn disabled with the reason below.

@@ -145,6 +145,10 @@ private:
     // Training: this Local VS session is one (picked in the Versus menu), its setup page while open, and the
     // behaviour picked there (kept for the next session).
     bool training_ = false;
+    // F6 in the field: the Versus menu (Local VS / Training / Back) shows first; its pick opens the screen at once,
+    // since a save is already loaded. field_entry_picked_ lets that open skip the menu.
+    bool field_entry_ = false;
+    bool field_entry_picked_ = false;
     std::optional<TrainingSetup> training_setup_;
     TrainingValues training_values_;  // the setup page's values, kept for the next session
     TrainingBehaviour training_behaviour_ = TrainingBehaviour::Stand;  // what the opponent does now

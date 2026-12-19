@@ -148,14 +148,16 @@ void drawContents(Backend& backend) {
         if (ImGui::SmallButton("Refill")) backend.refillHp();
         ImGui::EndDisabled();
     }
-    ImGui::BeginDisabled(!match_supported);
-    rowLabel("Freeze Enemies");
-    if (toggle(theme, "freeze", backend.freezeEnemies())) backend.setFreezeEnemies(!backend.freezeEnemies());
-    rowLabel("Solo Duel");
-    if (toggle(theme, "solo", backend.sideline())) backend.setSideline(!backend.sideline());
-    ImGui::SameLine();
-    ImGui::TextDisabled("others step aside");
-    ImGui::EndDisabled();
+    if (backend.showDuelSwitches()) {
+        ImGui::BeginDisabled(!match_supported);
+        rowLabel("Freeze Enemies");
+        if (toggle(theme, "freeze", backend.freezeEnemies())) backend.setFreezeEnemies(!backend.freezeEnemies());
+        rowLabel("Solo Duel");
+        if (toggle(theme, "solo", backend.sideline())) backend.setSideline(!backend.sideline());
+        ImGui::SameLine();
+        ImGui::TextDisabled("others step aside");
+        ImGui::EndDisabled();
+    }
     backend.drawRules(theme);
 
     ImGui::Spacing();

@@ -395,7 +395,7 @@ void drawTrainingSetup(const TrainingSetup& setup, std::string_view enter, std::
 }
 
 void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, std::string_view back,
-                         const LocalVsFonts& fonts) {
+                         const LocalVsFonts& fonts, bool in_field) {
     constexpr float kMenuWidth = 760.0f;
     constexpr float kItemSize = 40.0f, kItemPadY = 14.0f, kItemGap = 10.0f, kHintSize = 23.0f;
     struct Item {
@@ -403,12 +403,13 @@ void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, st
         const char* label;
         const char* note;
     };
-    constexpr std::array<Item, kVersusEntryRowCount> kItems = {{
+    std::array<Item, kVersusEntryRowCount> items = {{
             {VersusEntryRow::LocalVs, "Local VS", "Two players, one PC: pick the rules, then your fighters."},
             {VersusEntryRow::Training, "Training", "Practise against an opponent that stands, guards or fights."},
             {VersusEntryRow::Online, "Online", "Coming soon."},
             {VersusEntryRow::Back, "Back", "Return to the title."},
     }};
+    if (in_field) items.back().note = "Close this menu.";
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float scale = std::min(viewport->Size.y / kLayoutHeight, viewport->Size.x / (kMenuWidth + 2.0f * kPadSide));
@@ -425,7 +426,7 @@ void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, st
 
     const float item = kItemSize * 1.25f + kHintSize * 1.3f + 2.0f * kItemPadY;
     const float height = kPadTop + kTitleSize * 1.15f + kColumnsGap +
-                         static_cast<float>(kItems.size()) * (item + kItemGap) + kFootGap + kControlsSize * 1.5f +
+                         static_cast<float>(items.size()) * (item + kItemGap) + kFootGap + kControlsSize * 1.5f +
                          kPadBottom;
     const ImVec2 from(viewport->Pos.x + (viewport->Size.x - p.px(kMenuWidth)) * 0.5f,
                       viewport->Pos.y + std::max(0.0f, (viewport->Size.y - p.px(height)) * 0.5f));
@@ -439,7 +440,7 @@ void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, st
     p.centred(kTitleSize, left, right + p.px(3.0f), y + p.px(2.0f), kTitleShadow, "VERSUS", true);
     y = p.centred(kTitleSize, left, right, y, kTitle, "VERSUS", true, 1.15f) + p.px(kColumnsGap);
 
-    for (const Item& entry : kItems) {
+    for (const Item& entry : items) {
         const bool selected = menu.row() == entry.row;
         const bool available = VersusEntryMenu::available(entry.row);
         const ImVec2 box_from(left, y);

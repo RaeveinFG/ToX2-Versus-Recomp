@@ -27,6 +27,7 @@
 
 #include "core/boot.h"
 #include "core/census.h"
+#include "core/combo_scaling.h"
 #include "core/fatal.h"
 #include "core/guest_dump.h"
 #include "core/guest_memory.h"
@@ -1864,6 +1865,19 @@ bool acProbeWanted() {
     return wanted;
 }
 
+// Versus combo damage scaling (core/combo_scaling.h): a design draft under test, so only with TOX2_COMBO_SCALING=1.
+bool comboScalingWanted() {
+    static const bool wanted = [] {
+        const char* value = std::getenv("TOX2_COMBO_SCALING");
+        return value != nullptr && value[0] == '1';
+    }();
+    return wanted;
+}
+
+// Hits of the combo on screen (the game's combo counter, +0x140), read each Local VS frame by the HUD code; 0 when the
+// counter is not found.
+std::uint32_t g_combo_hits = 0u;
+
 }  // namespace
 
 void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
@@ -2153,9 +2167,12 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 static int comboSide = -1;
                 const std::uint32_t counter = manager != 0u ? tox2Read32(base, manager + 0xb4u) : 0u;
                 const std::uint32_t layout = tox2Read32(base, kComboLayoutRef);
+                g_combo_hits = 0u;
                 if (counter != 0u && tox2::process().memory.isCommitted(counter, 0x150u) &&
                     tox2Read32(base, counter) == kHitCounterVtable && layout != 0u &&
                     tox2::process().memory.isCommitted(layout, 0x30u)) {
+                    // fn_153328 prints +0x140 as the hit count ("1 Hit" when it is 1) and +0x13c as the damage.
+                    g_combo_hits = tox2Read32(base, counter + 0x140u);
                     const bool enemy = tox2Read32(base, counter + 0x148u) != 0u;
                     const bool left = hide && !enemy;
                     const std::uint32_t x = tox2Read32(base, layout + 4u);
@@ -2171,6 +2188,42 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         tox2::logInfo("PVP: combo counter on the {} (enemy count {}, base x {:#x})",
                                       left ? "left" : "right", enemy, x);
                         comboSide = static_cast<int>(left);
+                    }
+                }
+                // The battle menu names the arena's hidden enemy (Alest Chirpee, the desert encounter's monster) in
+                // its target plate. Its name is one entry of the loaded unit name table, key and value side by side;
+                // in a duel the value's first byte is set to 0 (an empty name) and put back after. The table is found
+                // once per duel by a scan of 0x32000000..0x34000000, where the game loads its text tables.
+                {
+                    static std::uint32_t hiddenName = 0u;  // address of the name while blanked
+                    static std::uint8_t hiddenFirst = 0u;
+                    static bool searched = false;
+                    constexpr std::string_view kNeedle{"MON_CHN_006_NAME\0Alest Chirpee", 30};
+                    constexpr std::uint32_t kNameOffset = 17u;  // past "MON_CHN_006_NAME" and its 0
+                    if (hide && hiddenName == 0u && !searched) {
+                        searched = true;
+                        const tox2::GuestMemory& memory = tox2::process().memory;
+                        for (std::uint32_t page = 0x32000000u; page < 0x34000000u && hiddenName == 0u;
+                             page += 0x10000u) {
+                            if (!memory.isCommitted(page, 0x10000u + 64u)) continue;
+                            const std::string_view data(reinterpret_cast<const char*>(base + page), 0x10000u + 48u);
+                            const std::size_t at = data.find(kNeedle);
+                            if (at != std::string_view::npos && at < 0x10000u) {
+                                hiddenName = page + static_cast<std::uint32_t>(at) + kNameOffset;
+                                hiddenFirst = tox2Read8(base, hiddenName);
+                                tox2Write8(base, hiddenName, 0u);
+                                tox2::logInfo("PVP: Local VS, arena enemy name hidden at 0x{:x}", hiddenName);
+                            }
+                        }
+                        if (hiddenName == 0u) tox2::logInfo("PVP: Local VS, arena enemy name not found");
+                    }
+                    if (!hide) {
+                        if (hiddenName != 0u && tox2Read8(base, hiddenName) == 0u) {
+                            tox2Write8(base, hiddenName, hiddenFirst);
+                            tox2::logInfo("PVP: arena enemy name shown again");
+                        }
+                        hiddenName = 0u;
+                        searched = false;
                     }
                 }
                 if (hide && touched != hudHiddenCount)
@@ -2437,6 +2490,15 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     reviveRequested[k] = true;
                     tox2::logInfo("PVP: Local VS, slot {} unfrozen to stand up for the next round", k);
                 }
+                // The loser of the set's last round is not held down (the rematch prompt comes first), so the loop
+                // above misses them: a player still down, or stood up by Recall with the KO marker left set, is
+                // given full HP and the marker cleared like any round's loser.
+                for (const std::uint32_t k : {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()}) {
+                    if (koLatch[k] && !reviveRequested[k]) {
+                        reviveRequested[k] = true;
+                        tox2::logInfo("PVP: Local VS, slot {} still down after the set, stands up for the rematch", k);
+                    }
+                }
             }
             if (tox2::takePvpPlaceBoth()) {
                 // Player 2 at the first enemy's start facing its way (toward player 1), player 1 at their own start
@@ -2568,6 +2630,41 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         tox2Write32(base, hp_addr, want);
                         hp = want;
                     }
+                    // Versus combo scaling: a later hit of a combo costs less (the game's own hit count decides
+                    // which hit this is). Local VS and Training only; the trainer's F3 duel is left as it is.
+                    // A hit more than 3 s after the last one starts a new combo, whatever the counter still shows
+                    // (after a rematch it keeps the last round's count until the next hit).
+                    static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> lastHitAt{};
+                    const bool hit = tox2::pvpLocalVsDuel() && lastHp[k] != 0u && hp != 0u && hp < lastHp[k];
+                    std::uint32_t combo_hit = 0u;  // which hit of the combo this is, 1 for a new combo
+                    if (hit) {
+                        const auto hit_at = std::chrono::steady_clock::now();
+                        const bool fresh = hit_at - lastHitAt[k] > std::chrono::seconds(3);
+                        lastHitAt[k] = hit_at;
+                        combo_hit = fresh ? 1u : std::max(g_combo_hits, 1u);
+                        // TP back for the fighter being comboed, less with each hit; up to their max TP (+0x28).
+                        const std::uint32_t tp_now = tox2Read32(base, status + 0x14u);
+                        const std::uint32_t tp_max = tox2Read32(base, status + 0x28u);
+                        if (tp_now <= 9999u && tp_max <= 9999u && tp_now < tp_max) {
+                            const std::uint32_t gain = std::max(1u, tp_max * tox2::comboTpPermille(combo_hit) / 1000u);
+                            tox2Write32(base, status + 0x14u, std::min(tp_now + gain, tp_max));
+                        }
+                    }
+                    if (hit && comboScalingWanted()) {
+                        const std::uint32_t combo_percent = tox2::comboDamagePercent(combo_hit);
+                        const std::uint32_t want = tox2::scaledHpAfterHit(lastHp[k], hp, combo_percent);
+                        tox2::logInfo("PVP: combo hit {} on slot {}: damage {} -> {} ({}%)", combo_hit, k,
+                                      lastHp[k] - hp, lastHp[k] - want, combo_percent);
+                        // Research (resistances): the nine 100.0 floats at +0xd0 and the words after them, per hit.
+                        std::string words;
+                        for (std::uint32_t o = 0xd0u; o < 0x140u; o += 4u)
+                            words += std::format(" {:x}", tox2Read32(base, status + o));
+                        tox2::logInfo("PVP RESIST: slot {} hit, status +0xd0:{}", k, words);
+                        if (want != hp) {
+                            tox2Write32(base, hp_addr, want);
+                            hp = want;
+                        }
+                    }
                     // Training: who Recover HP names does not go down. Below half the max HP (the HP limit, or
                     // +0x6ef4 in the record) the fighter is filled up again; a write at HP 0 would come after the
                     // game's own knockout.
@@ -2629,6 +2726,54 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         koLatch[k] = false;
                     }
                     bool down = marked || (player && koLatch[k]);
+                    // Local VS has no Confusion (2026-12-19): a confused fighter is run by the game's AI, which
+                    // attacks on its own with the fighter's strongest artes. The game keeps one bit per ailment in
+                    // the character record at +0x4698 (fn_23ad10 tests bit N for ailment N); Confusion is bit 14 (set
+                    // in both snapshots of a confused Jude, clear in the others). Actor +0x194 bit 0x8000000 is only
+                    // its marker. Both are cleared as soon as they appear. Every change of the ailment word is logged,
+                    // to name the other bits.
+                    constexpr std::uint32_t kAilmentWord = 0x4698u;
+                    constexpr std::uint32_t kConfusionAilment = 1u << 14;
+                    constexpr std::uint32_t kConfusedMarker = 0x08000000u;
+                    if (player && tox2::pvpLocalVsDuel()) {
+                        static std::array<std::uint32_t, tox2::kPvpPartySlots> lastAilments{};
+                        std::uint32_t ailments = tox2Read32(base, status + kAilmentWord);
+                        if (ailments != lastAilments[k]) {
+                            tox2::logInfo("PVP: Local VS, slot {} ailments {:#x} -> {:#x}", k, lastAilments[k],
+                                          ailments);
+                        }
+                        if ((ailments & kConfusionAilment) != 0u) {
+                            ailments &= ~kConfusionAilment;
+                            tox2Write32(base, status + kAilmentWord, ailments);
+                            tox2::logInfo("PVP: Local VS, Confusion removed from slot {}", k);
+                        }
+                        lastAilments[k] = ailments;
+                        const std::uint32_t state = tox2Read32(base, actor_slot + 0x194u);
+                        if ((state & kConfusedMarker) != 0u)
+                            tox2Write32(base, actor_slot + 0x194u, state & ~kConfusedMarker);
+                    }
+                    // Research (ailments, to remove Confusion): log each change in the actor's flag words
+                    // (+0x180..+0x1c0, where the KO marker is) and the status object's +0x100..+0x200 for both players.
+                    if (player && tox2::pvpLocalVsDuel() && k < 8u) {
+                        static std::array<std::array<std::uint32_t, 16>, 8> lastFlags{};
+                        static std::array<std::array<std::uint32_t, 64>, 8> lastStatus{};
+                        for (std::uint32_t i = 0; i < 16u; i++) {
+                            const std::uint32_t v = tox2Read32(base, actor_slot + 0x180u + i * 4u);
+                            if (v != lastFlags[k][i]) {
+                                tox2::logInfo("PVP AIL: slot {} actor +0x{:x} {:x} -> {:x}", k, 0x180u + i * 4u,
+                                              lastFlags[k][i], v);
+                                lastFlags[k][i] = v;
+                            }
+                        }
+                        for (std::uint32_t i = 0; i < 64u; i++) {
+                            const std::uint32_t v = tox2Read32(base, status + 0x100u + i * 4u);
+                            if (v != lastStatus[k][i]) {
+                                tox2::logInfo("PVP AIL: slot {} status +0x{:x} {:x} -> {:x}", k, 0x100u + i * 4u,
+                                              lastStatus[k][i], v);
+                                lastStatus[k][i] = v;
+                            }
+                        }
+                    }
                     // Research probe (TOX2_PVP_POSPROBE=file): every 250 ms, writes both players' actors and the
                     // first 0x1000 bytes of each object an actor word points to, to find where positions are kept.
                     // Records: u32 0x50524f42, u32 ms, u32 slot, u32 addr, u32 words, then the words.
@@ -2828,6 +2973,8 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 }
             }
             // Each finished round gives both players TP, winner and loser alike, up to their max TP (+0x28).
+            // Local VS gives none (2026-12-19): TP comes back while being comboed instead.
+            if (roundTpDue && tox2::pvpLocalVsDuel()) roundTpDue = false;
             if (roundTpDue) {
                 roundTpDue = false;
                 for (const std::uint32_t slot : {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()}) {
@@ -2883,6 +3030,25 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 static std::array<std::uint32_t, 2> dodgeHeld{};  // dodge bonuses held above the ceiling, at most 2
                 static std::uint32_t savedMaxAc[2] = {};
                 const std::uint32_t players[2] = {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()};
+                // Each player's max AC: the F3 match's limit, or in Local VS 6 plus 2 for each round lost (the
+                // other player's points).
+                std::uint32_t maxAc[2] = {tox2::kPvpMaxAc, tox2::kPvpMaxAc};
+                const bool infinite_ac = tox2::pvpLocalVsDuel() && tox2::pvpTraining() && tox2::trainingMaxAc() == 0u;
+                if (tox2::pvpLocalVsDuel() && tox2::pvpTraining()) {
+                    // Training: the F2 window's Max AC for both, no rounds.
+                    const std::uint32_t ac = infinite_ac ? tox2::kTrainingInfiniteAc : tox2::trainingMaxAc();
+                    maxAc[0] = maxAc[1] = ac;
+                } else if (tox2::pvpLocalVsDuel()) {
+                    for (std::uint32_t j = 0; j < 2u; j++) {
+                        const std::uint32_t lost = std::min(tox2::pvpScore(static_cast<int>(1u - j)), 8u);
+                        maxAc[j] = tox2::kLocalVsStartAc + tox2::kLocalVsAcPerLostRound * lost;
+                        static std::uint32_t loggedAc[2] = {};
+                        if (loggedAc[j] != maxAc[j]) {
+                            loggedAc[j] = maxAc[j];
+                            tox2::logInfo("PVP: Local VS, player {} max AC {} ({} rounds lost)", j + 1, maxAc[j], lost);
+                        }
+                    }
+                }
                 // A save loaded since then brought its own records: nothing to put back.
                 if (tox2::takeMaxAcForgotten()) acOwner[0] = acOwner[1] = 0u;
                 const bool want = tox2::pvpAcLimit() && players[0] < tox2::kPvpPartySlots &&
@@ -2898,7 +3064,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                                       j + 1, savedMaxAc[j]);
                     }
                     if (acOwner[j] == 0u) continue;
-                    tox2Write32(base, acOwner[j] + 0x30u, tox2::kPvpMaxAc);
+                    tox2Write32(base, acOwner[j] + 0x30u, maxAc[j]);
                 }
                 // The weapon's AC does not go through +0x30: it lands in the ceiling (+0x6efc), which is the base AC
                 // plus one per held bonus (their count at +0x6f68). The base part is held to the limit, so an 8-AC
@@ -2906,10 +3072,16 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 for (std::uint32_t j = 0; j < 2u; j++) {
                     if (acOwner[j] == 0u) continue;
                     const std::uint32_t bonuses = tox2Read32(base, acOwner[j] + 0x6f68u);
-                    const std::uint32_t allowed = tox2::kPvpMaxAc + std::min(bonuses, 16u) + dodgeHeld[j];
-                    if (tox2Read32(base, acOwner[j] + 0x6efcu) > allowed)
+                    const std::uint32_t allowed = maxAc[j] + std::min(bonuses, 16u) + dodgeHeld[j];
+                    // Local VS also raises it: a weapon with less AC than the rule (Jude's first gauntlets give 5)
+                    // still fights with the rule's max.
+                    const std::uint32_t ceiling = tox2Read32(base, acOwner[j] + 0x6efcu);
+                    if (ceiling > allowed || (tox2::pvpLocalVsDuel() && ceiling < allowed))
                         tox2Write32(base, acOwner[j] + 0x6efcu, allowed);
                     if (tox2Read32(base, acOwner[j] + 0x18u) > allowed) tox2Write32(base, acOwner[j] + 0x18u, allowed);
+                    // Infinite AC (Training): AC is kept at the most it can be.
+                    if (infinite_ac && tox2Read32(base, acOwner[j] + 0x18u) < allowed)
+                        tox2Write32(base, acOwner[j] + 0x18u, allowed);
                 }
                 const bool limited = acOwner[0] != 0u || acOwner[1] != 0u;
                 tox2::setMaxAcChanged(limited);

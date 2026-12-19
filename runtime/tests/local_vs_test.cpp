@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/combo_scaling.h"
 #include "overlay/local_vs_model.h"
 
 namespace {
@@ -441,7 +442,27 @@ void trainingSetupRows() {
     CHECK(setup.apply(SelectAction::Back) == RulesChoice::Back);
 }
 
+void comboScalingFollowsTheDraft() {
+    CHECK(tox2::comboDamagePercent(0) == 100u);
+    CHECK(tox2::comboDamagePercent(1) == 100u);
+    CHECK(tox2::comboDamagePercent(2) == 94u);
+    CHECK(tox2::comboDamagePercent(10) == 46u);
+    CHECK(tox2::comboDamagePercent(15) == 16u);
+    CHECK(tox2::comboDamagePercent(16) == 15u);
+    CHECK(tox2::comboDamagePercent(99) == 15u);
+    CHECK(tox2::scaledHpAfterHit(1000, 900, 50) == 950u);
+    CHECK(tox2::scaledHpAfterHit(1000, 900, 100) == 900u);
+    CHECK(tox2::scaledHpAfterHit(1000, 999, 15) == 999u);   // at least 1 HP per hit
+    CHECK(tox2::scaledHpAfterHit(1000, 0, 15) == 0u);       // the game's KO stands
+    CHECK(tox2::scaledHpAfterHit(900, 1000, 15) == 1000u);  // a heal is not touched
+    CHECK(tox2::comboTpPermille(1) == 30u);
+    CHECK(tox2::comboTpPermille(2) == 25u);
+    CHECK(tox2::comboTpPermille(6) == 5u);
+    CHECK(tox2::comboTpPermille(40) == 5u);
+}
+
 int main() {
+    comboScalingFollowsTheDraft();
     startsOnDifferentCharacters();
     characterSkipsTheOtherPlayers();
     variantRowOnlyForLudger();

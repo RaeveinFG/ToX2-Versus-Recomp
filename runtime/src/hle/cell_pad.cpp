@@ -339,6 +339,19 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         }
         select_down[port] = down;
     }
+    // Local VS (not Training): R1 opens the target panel (the opponent's HP and weak/strong points), which stops the
+    // battle; opened and closed again quickly, it still breaks up the other player's combo. So R1 does nothing in a
+    // duel, unless L1 is held (L1 + R1 is Ludger's weapon swap).
+    if (tox2::pvpLocalVsDuel() && !tox2::pvpTraining() && !scripted) {
+        constexpr std::uint16_t kL1 = 0x04u;  // digital2
+        constexpr std::uint16_t kR1 = 0x08u;
+        constexpr std::size_t kR1Pressure = 9;  // pressure order: right, left, up, down, triangle, circle, cross,
+                                                // square, L1, R1, L2, R2
+        if ((state.button[kPadButtonDigital2] & kL1) == 0u) {
+            state.button[kPadButtonDigital2] &= ~kR1;
+            state.button[kPadButtonPressureFirst + kR1Pressure] = 0;
+        }
+    }
     const bool press_on = (entry.setting & kSettingPressOn) != 0;
     const bool sensor_on = (entry.setting & kSettingSensorOn) != 0;
 

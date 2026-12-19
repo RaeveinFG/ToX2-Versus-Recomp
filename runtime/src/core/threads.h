@@ -680,6 +680,7 @@ inline std::atomic<std::uint32_t> g_pvp_hp_limit{0};
 inline std::atomic<bool> g_pvp_hp_refill{false};
 inline std::atomic<std::uint32_t> g_pvp_damage_percent{100};
 inline std::atomic<bool> g_pvp_infinite_tp{false};
+inline std::atomic<std::uint32_t> g_training_max_ac{6};  // Training's max AC; 0 is Infinite
 inline std::atomic<bool> g_pvp_even_stats{false};
 inline std::atomic<bool> g_pvp_ac_limit{true};  // on by default; it only acts during 1v1
 inline std::atomic<bool> g_pvp_rounds{false};
@@ -839,6 +840,11 @@ inline void setPvpDamagePercent(std::uint32_t percent) { detail::g_pvp_damage_pe
 // Infinite TP: party members' TP never drops below the most it has been this battle.
 inline bool pvpInfiniteTp() { return detail::g_pvp_infinite_tp.load(); }
 inline void setPvpInfiniteTp(bool on) { detail::g_pvp_infinite_tp.store(on); }
+// Training's max AC (F2 window): 6, 8 or 10, or Infinite (0), where AC is refilled to the most it can be each frame.
+inline constexpr std::array<std::uint32_t, 4> kTrainingMaxAcChoices = {6, 8, 10, 0};
+inline constexpr std::uint32_t kTrainingInfiniteAc = 10;  // the max shown while AC is Infinite
+inline std::uint32_t trainingMaxAc() { return detail::g_training_max_ac.load(); }
+inline void setTrainingMaxAc(std::uint32_t ac) { detail::g_training_max_ac.store(ac); }
 // Rounds won by each player in the running match: a point each time the other player is knocked out.
 inline std::uint32_t pvpScore(int player) { return detail::g_pvp_score[player].load(); }
 inline void resetPvpScore() {
@@ -863,6 +869,9 @@ inline bool pvpEvenStats() { return detail::g_pvp_even_stats.load(); }
 inline void setPvpEvenStats(bool on) { detail::g_pvp_even_stats.store(on); }
 // AC limit: in 1v1 both players' max AC is kPvpMaxAc, guarding earns no AC and critical hits stack past the game's 3.
 inline constexpr std::uint32_t kPvpMaxAc = 5;
+// Local VS: max AC starts at 6 and each round a player has lost adds 2 (AC is the comeback mechanic, 2026-12-19).
+inline constexpr std::uint32_t kLocalVsStartAc = 6;
+inline constexpr std::uint32_t kLocalVsAcPerLostRound = 2;
 inline bool pvpAcLimit() { return detail::g_pvp_ac_limit.load(); }
 inline void setPvpAcLimit(bool on) { detail::g_pvp_ac_limit.store(on); }
 // Rereads pvp-pad-sites.txt on the next battle frame.
