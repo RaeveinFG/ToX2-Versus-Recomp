@@ -638,6 +638,10 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
         if (!applyVersusSkills(model.pick(player).character)) return "The Versus skills could not be set.";
     }
     for (int player = 0; player < 2; ++player) {
+        // ControlMode holds the game's own values; the duel writes them once its battle is up.
+        requestStartControlMode(static_cast<std::uint32_t>(player), static_cast<int>(model.pick(player).control));
+    }
+    for (int player = 0; player < 2; ++player) {
         const PlayerPick& pick = model.pick(player);
         std::string extra = pick.character == kLudger ? std::format(", {}", ludgerModeName(pick.ludger_mode)) : "";
         const auto describe = [](const char* what, const WeaponOption* weapon) {
@@ -649,6 +653,7 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
         extra += describe("hammer", model.ludgerHammer(player));
         extra += describe("guns", model.ludgerGuns(player));
         if (pick.weapon_matched) extra += " (matched)";
+        extra += std::format(", control {}", controlModeName(pick.control));
         logInfo("LOCALVS: P{} {} level {}{}", player + 1, characterName(pick.character), pick.level(), extra);
     }
     return std::nullopt;

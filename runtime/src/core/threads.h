@@ -670,6 +670,7 @@ inline std::atomic<bool> g_pvp_local_vs_duel{false};
 inline std::atomic<bool> g_pvp_training_artes_request{false};
 inline std::atomic<bool> g_pvp_training_reset_request{false};
 inline std::array<std::atomic<bool>, 4> g_control_mode_advance{};
+inline std::array<std::atomic<int>, 2> g_start_control_mode{-1, -1};
 inline std::atomic<bool> g_pvp_local_vs_battle{false};
 inline std::atomic<bool> g_pvp_training{false};
 inline std::atomic<bool> g_pvp_training_cpu{false};
@@ -796,13 +797,29 @@ inline bool takePvpTrainingArtesMenu() { return detail::g_pvp_training_artes_req
 // Training: both fighters back at their starts (the pad's touchpad click; F7 goes through the overlay).
 inline void requestPvpTrainingReset() { detail::g_pvp_training_reset_request.store(true); }
 inline bool takePvpTrainingReset() { return detail::g_pvp_training_reset_request.exchange(false); }
-// Versus duel: a Select double tap on controller `port` (the pad code sees the presses; the battle frame moves the
-// mode, since the game ignores the second press while its party plates are hidden).
+// Training: a Select double tap on controller `port` (the pad code sees the presses; the battle frame moves the
+// mode, since the game ignores the second press while its party plates are hidden). Local VS locks the modes.
 inline void requestControlModeAdvance(std::uint32_t port) {
     if (port < detail::g_control_mode_advance.size()) detail::g_control_mode_advance[port].store(true);
 }
 inline bool takeControlModeAdvance(std::uint32_t port) {
     return port < detail::g_control_mode_advance.size() && detail::g_control_mode_advance[port].exchange(false);
+}
+// Local VS: the control mode player `port` (0 or 1, which is also their controller) picked on the select screen
+// (kControlAuto, kControlSemiAuto or kControlManual). The duel writes it once its battle is up, so the game's battle
+// setup cannot put the saved mode back over it.
+inline void requestStartControlMode(std::uint32_t port, int mode) {
+    if (port < detail::g_start_control_mode.size()) detail::g_start_control_mode[port].store(mode);
+}
+inline int takeStartControlMode(std::uint32_t port) {
+    return port < detail::g_start_control_mode.size() ? detail::g_start_control_mode[port].exchange(-1) : -1;
+}
+// Puts a taken mode back when the duel could not write it yet (the controller records not there).
+inline void keepStartControlMode(std::uint32_t port, int mode) {
+    if (port < detail::g_start_control_mode.size()) {
+        int none = -1;
+        detail::g_start_control_mode[port].compare_exchange_strong(none, mode);
+    }
 }
 inline std::uint32_t pvpTrainingBehaviour() { return detail::g_pvp_training_behaviour.load(); }
 inline bool pvpTrainingCpu() { return detail::g_pvp_training_cpu.load(); }

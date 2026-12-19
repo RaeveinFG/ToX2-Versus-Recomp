@@ -39,7 +39,13 @@ enum class SelectAction : std::uint8_t { Up, Down, Left, Right, Accept, Back };
 
 // The rows of one player's half, top to bottom. Weapon shows when the character has a weapon list (Ludger's is his
 // dual swords), Variant (which Ludger) only for Ludger.
-enum class SelectRow : std::uint8_t { Character, Level, Weapon, Variant, Ready };
+enum class SelectRow : std::uint8_t { Character, Level, Weapon, Variant, Control, Ready };
+
+// The control modes a player can start the duel in, in the order the row and the game's own Select step through them.
+// The values are the game's (0 Auto, 1 Semi-Auto, 2 Manual), so the mode goes into the game unchanged.
+enum class ControlMode : std::uint8_t { Auto, SemiAuto, Manual };
+inline constexpr std::size_t kControlModeCount = 3;
+const char* controlModeName(ControlMode mode);
 
 // One weapon a character can be given: its item number (the low bits of the item id 0x01xxxxxx), its name, and its
 // P. ATK and A. ATK from the game's weapon list (0 when the table does not have them).
@@ -74,6 +80,9 @@ struct PlayerPick {
     std::size_t hammer_index = 0;  // Ludger: into the kLudgerHammerList options
     std::size_t guns_index = 0;    // Ludger: into the kLudgerGunsList options
     bool weapon_matched = false;   // the weapon was raised to match a strong starter's
+    // Semi-Auto is what a new game starts on. Picked here, the mode is part of the match's start, the same for both
+    // sides of an online match; the Select double tap can still change it during the duel.
+    ControlMode control = ControlMode::SemiAuto;
     SelectRow row = SelectRow::Character;
     bool ready = false;
 

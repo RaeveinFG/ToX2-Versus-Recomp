@@ -14,6 +14,15 @@ const char* characterName(std::uint32_t character) {
     return character < kNames.size() ? kNames[character] : "?";
 }
 
+const char* controlModeName(ControlMode mode) {
+    switch (mode) {
+        case ControlMode::Auto: return "Auto";
+        case ControlMode::SemiAuto: return "Semi-Auto";
+        case ControlMode::Manual: return "Manual";
+    }
+    return "";
+}
+
 const char* ludgerModeName(LudgerMode mode) {
     switch (mode) {
         case LudgerMode::Balanced: return "Balanced Ludger";
@@ -153,6 +162,12 @@ void LocalVsModel::change(int player, int step) {
         case SelectRow::Variant: {
             const auto count = static_cast<int>(kLudgerModeCount);
             pick.ludger_mode = static_cast<LudgerMode>((static_cast<int>(pick.ludger_mode) + step + count) % count);
+            break;
+        }
+        case SelectRow::Control: {
+            // Right goes Semi-Auto -> Manual -> Auto, the way the game's Select does.
+            const auto count = static_cast<int>(kControlModeCount);
+            pick.control = static_cast<ControlMode>((static_cast<int>(pick.control) + step + count) % count);
             break;
         }
         case SelectRow::Weapon: {

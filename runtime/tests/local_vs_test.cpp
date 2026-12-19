@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -57,8 +58,10 @@ void variantRowOnlyForLudger() {
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Down);
     CHECK(model.pick(0).row == SelectRow::Variant);
-    // P2 is Jude: Level is followed by Ready.
+    // P2 is Jude: Level is followed by Control, then Ready.
     model.apply(1, SelectAction::Down);
+    model.apply(1, SelectAction::Down);
+    CHECK(model.pick(1).row == SelectRow::Control);
     model.apply(1, SelectAction::Down);
     CHECK(model.pick(1).row == SelectRow::Ready);
     // The cursor stops at the bottom.
@@ -79,6 +82,27 @@ void ludgerVariantCycles() {
     CHECK(model.pick(0).ludger_mode == tox2::LudgerMode::Unleashed);
 }
 
+void controlRowCycles() {
+    LocalVsModel model;
+    // Both start on Semi-Auto, like a new game; Right steps Semi-Auto -> Manual -> Auto as the game's Select does.
+    CHECK(model.pick(1).control == tox2::ControlMode::SemiAuto);
+    model.apply(1, SelectAction::Down);
+    model.apply(1, SelectAction::Down);
+    CHECK(model.pick(1).row == SelectRow::Control);
+    model.apply(1, SelectAction::Right);
+    CHECK(model.pick(1).control == tox2::ControlMode::Manual);
+    model.apply(1, SelectAction::Right);
+    CHECK(model.pick(1).control == tox2::ControlMode::Auto);
+    model.apply(1, SelectAction::Right);  // wraps
+    CHECK(model.pick(1).control == tox2::ControlMode::SemiAuto);
+    model.apply(1, SelectAction::Left);
+    CHECK(model.pick(1).control == tox2::ControlMode::Auto);
+    // The game's values: 0 Auto, 1 Semi-Auto, 2 Manual.
+    CHECK(static_cast<int>(tox2::ControlMode::Auto) == 0 && static_cast<int>(tox2::ControlMode::SemiAuto) == 1 &&
+          static_cast<int>(tox2::ControlMode::Manual) == 2);
+    CHECK(std::string(tox2::controlModeName(tox2::ControlMode::SemiAuto)) == "Semi-Auto");
+}
+
 void levelCycles() {
     LocalVsModel model;
     model.apply(1, SelectAction::Down);
@@ -96,7 +120,7 @@ void bothReadyConfirms() {
     LocalVsModel model;
     const Clock::time_point t0{};
     // Accept moves down a row until Ready, where it readies.
-    for (int i = 0; i < 4; ++i) model.apply(0, SelectAction::Accept);
+    for (int i = 0; i < 5; ++i) model.apply(0, SelectAction::Accept);
     CHECK(model.pick(0).ready);
     CHECK(!model.bothReady());
     // A ready player ignores everything but Back.
@@ -104,8 +128,8 @@ void bothReadyConfirms() {
     CHECK(model.pick(0).character == tox2::kLudger);
     model.apply(0, SelectAction::Back);
     CHECK(!model.pick(0).ready);
-    for (int i = 0; i < 4; ++i) model.apply(0, SelectAction::Accept);
-    for (int i = 0; i < 3; ++i) model.apply(1, SelectAction::Accept);
+    for (int i = 0; i < 5; ++i) model.apply(0, SelectAction::Accept);
+    for (int i = 0; i < 4; ++i) model.apply(1, SelectAction::Accept);
     CHECK(model.bothReady());
 
     // The countdown: 3, 2, 1, then started.
@@ -278,6 +302,8 @@ void weaponRowFollowsTheCharacter() {
     model.apply(0, SelectAction::Down);
     CHECK(model.pick(0).row == SelectRow::Variant);
     model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Control);
+    model.apply(0, SelectAction::Down);
     CHECK(model.pick(0).row == SelectRow::Ready);
 }
 
@@ -287,7 +313,7 @@ void ludgerWeaponRowPicksHisSwords() {
     catalog[tox2::kLudger].options = {{0x89, "Swords A"}, {0x8a, "Swords B"}};
     LocalVsModel model;
     model.setWeapons(catalog);
-    // Ludger starts on his default swords; his rows are Character, Level, Weapon, Version, Ready.
+    // Ludger starts on his default swords; his rows are Character, Level, Weapon, Version, Control, Ready.
     CHECK(model.weapon(0) != nullptr && model.weapon(0)->number == 0x89);
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Down);
@@ -296,6 +322,8 @@ void ludgerWeaponRowPicksHisSwords() {
     CHECK(model.weapon(0)->number == 0x8a);
     model.apply(0, SelectAction::Down);
     CHECK(model.pick(0).row == SelectRow::Variant);
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Control);
     model.apply(0, SelectAction::Down);
     CHECK(model.pick(0).row == SelectRow::Ready);
 }
@@ -421,6 +449,7 @@ int main() {
     weaponTableReadsAttackValues();
     strongStarterRaisesTheOpponent();
     ludgerVariantCycles();
+    controlRowCycles();
     levelCycles();
     versusEntrySkipsOnline();
     versusEntryChoices();

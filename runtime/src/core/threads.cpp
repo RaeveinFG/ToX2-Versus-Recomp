@@ -2186,6 +2186,34 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
             static std::array<int, 4> previous{-1, -1, -1, -1};
             static std::array<int, 4> pending{};
             static std::array<int, 4> before{-1, -1, -1, -1};
+            // Local VS: the modes picked on the select screen hold for the whole match (part of its agreed start for
+            // online play); whatever changes one is undone. Training leaves them free.
+            static std::array<int, 2> locked{-1, -1};
+            if (tox2::pvpTraining()) locked = {-1, -1};
+            for (std::uint32_t port = 0; port < 2u; ++port) {
+                const int held = controlModeOf(base, port);
+                if (locked[port] >= 0 && held >= 0 && held != locked[port]) {
+                    tox2Write32(base, controlModeRecord(base, port) + 0x08u, static_cast<std::uint32_t>(locked[port]));
+                    previous[port] = locked[port];
+                    tox2::logInfo("VERSUS: controller {} control mode {} put back to {} (locked for the match)",
+                                  port + 1, held, locked[port]);
+                }
+            }
+            for (std::uint32_t port = 0; port < 2u; ++port) {
+                // The mode picked on the select screen, written once at the start of the duel.
+                const int wanted = tox2::takeStartControlMode(port);
+                if (wanted < 0) continue;
+                const int now = controlModeOf(base, port);
+                if (now < 0) {
+                    tox2::keepStartControlMode(port, wanted);
+                    continue;
+                }
+                if (now != wanted)
+                    tox2Write32(base, controlModeRecord(base, port) + 0x08u, static_cast<std::uint32_t>(wanted));
+                previous[port] = wanted;
+                if (!tox2::pvpTraining()) locked[port] = wanted;
+                tox2::logInfo("VERSUS: controller {} starts in control mode {} (was {})", port + 1, wanted, now);
+            }
             for (std::uint32_t port = 0; port < 4u; ++port) {
                 const int mode = controlModeOf(base, port);
                 if (tox2::takeControlModeAdvance(port)) {

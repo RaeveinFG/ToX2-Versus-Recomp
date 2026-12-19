@@ -325,9 +325,10 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         }
     }
 
-    // Versus duel: a second Select press within 1.5 s of the last one is the game's double tap for the control mode
+    // Training: a second Select press within 1.5 s of the last one is the game's double tap for the control mode
     // (Select is digital1 0x01). Each press restarts the window, as the game's label stays open while it is pressed.
-    if (tox2::pvpLocalVsDuel()) {
+    // A Local VS match keeps the modes picked on the select screen, so there the tap does nothing.
+    if (tox2::pvpLocalVsDuel() && tox2::pvpTraining()) {
         static std::array<bool, kMaxPads> select_down{};
         static std::array<std::chrono::steady_clock::time_point, kMaxPads> last_select{};
         const bool down = (state.button[kPadButtonDigital1] & 0x01u) != 0u;
