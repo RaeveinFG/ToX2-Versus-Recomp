@@ -25,20 +25,23 @@ inline constexpr std::array<std::uint32_t, 3> kLocalVsLevels = {30, 50, 100};
 // Ludger's weapons, in the order of their arte sets in his record.
 enum class LudgerWeapon : std::uint8_t { DualSwords, Hammer, Guns };
 inline constexpr std::size_t kLudgerWeaponCount = 3;
-// Which Ludger fights. Balanced keeps all three weapons with 8 artes each (arte button and right stick shortcuts)
-// but nothing while L1 is held; Unleashed keeps everything, to find out in play whether he needs limits at all.
-enum class LudgerMode : std::uint8_t { Balanced, Unleashed };
-inline constexpr std::size_t kLudgerModeCount = 2;
+// Each player's version of their character. Balanced plays by the Versus rules (ailments halved, the Stun limits, no
+// Confusion; Balanced Ludger also has 8 artes per weapon, none with L1). Chaos plays by the game's own ailment rules
+// (Ludger keeps all 16 per weapon); the arte changes (use counts, guard break on fast Stun artes, no free AC) apply to
+// both. Offline the two players pick freely; the ailment rules are Balanced only while both
+// picked Balanced. Online both have to agree on one (not built yet).
+enum class CharacterVersion : std::uint8_t { Balanced, Chaos };
+inline constexpr std::size_t kCharacterVersionCount = 2;
 
 const char* characterName(std::uint32_t character);
-const char* ludgerModeName(LudgerMode mode);
-// Two short lines that explain a Ludger version under its row.
-std::array<const char*, 2> ludgerModeDescription(LudgerMode mode);
+const char* characterVersionName(std::uint32_t character, CharacterVersion version);
+// Two short lines that explain a version under its row.
+std::array<const char*, 2> characterVersionDescription(std::uint32_t character, CharacterVersion version);
 
 enum class SelectAction : std::uint8_t { Up, Down, Left, Right, Accept, Back };
 
 // The rows of one player's half, top to bottom. Weapon shows when the character has a weapon list (Ludger's is his
-// dual swords), Variant (which Ludger) only for Ludger.
+// dual swords); Variant is the character's version (Balanced or Chaos).
 enum class SelectRow : std::uint8_t { Character, Level, Weapon, Variant, Control, Ready };
 
 // The control modes a player can start the duel in, in the order the row and the game's own Select step through them.
@@ -75,7 +78,7 @@ inline constexpr std::array<std::uint32_t, 3> kStrongStarters = {2, 7, 8};
 struct PlayerPick {
     std::uint32_t character = kFirstCharacter;
     std::size_t level_index = 0;  // into kLocalVsLevels
-    LudgerMode ludger_mode = LudgerMode::Balanced;
+    CharacterVersion version = CharacterVersion::Balanced;
     std::size_t weapon_index = 0;  // into the character's WeaponChoices::options
     std::size_t hammer_index = 0;  // Ludger: into the kLudgerHammerList options
     std::size_t guns_index = 0;    // Ludger: into the kLudgerGunsList options

@@ -117,7 +117,7 @@ void drawCard(const Painter& p, const PlayerPick& pick, const WeaponOption* weap
     if (weapon != nullptr) {
         rows.push_back({SelectRow::Weapon, "Weapon", pick.weapon_matched ? weapon->name + " (matched)" : weapon->name});
     }
-    if (pick.character == kLudger) rows.push_back({SelectRow::Variant, "Version", ludgerModeName(pick.ludger_mode)});
+    rows.push_back({SelectRow::Variant, "Version", characterVersionName(pick.character, pick.version)});
     rows.push_back({SelectRow::Control, "Control", controlModeName(pick.control)});
     rows.push_back({SelectRow::Ready, pick.ready ? "READY" : "Ready", pick.ready ? cancel_hint : ""});
 
@@ -160,7 +160,7 @@ void drawCard(const Painter& p, const PlayerPick& pick, const WeaponOption* weap
         if (row.row == SelectRow::Variant) {
             // The chosen version, explained, so players know what they pick.
             float note_y = y + p.px(6.0f);
-            for (const char* line : ludgerModeDescription(pick.ludger_mode)) {
+            for (const char* line : characterVersionDescription(pick.character, pick.version)) {
                 p.text(kNoteSize, ImVec2(left, note_y), kNote, line);
                 note_y += p.px(kNoteSize * kNoteLine);
             }
@@ -253,10 +253,9 @@ void drawLocalVsScreen(const LocalVsModel& model, std::uint32_t rounds_to_win, c
         headline = std::format("Starting in {}...  {} cancels", seconds, back_name);
         headline_color = kReady;
     } else if (std::ranges::any_of(std::array{0, 1}, [&model](int player) {
-                   return model.pick(player).character == kLudger &&
-                          model.pick(player).ludger_mode == LudgerMode::Unleashed;
+                   return model.pick(player).version == CharacterVersion::Chaos;
                })) {
-        headline = "Ludger Unleashed is a test: if players can beat him, Ludger stays without limits.";
+        headline = "A player picked Chaos: the game's own ailment rules for both. Artes stay Balanced.";
     } else {
         headline = "Armour and artes: set them in the game's own menus afterwards (All Gear is on).";
         headline_color = kSub;

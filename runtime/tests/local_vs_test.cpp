@@ -53,14 +53,16 @@ void characterSkipsTheOtherPlayers() {
     CHECK(model.pick(1).character == 3);
 }
 
-void variantRowOnlyForLudger() {
+void variantRowForEveryCharacter() {
     LocalVsModel model;
-    // P1 is Ludger: Character, Level, Variant, Ready.
+    // P1 is Ludger: Character, Level, Variant, Control, Ready.
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Down);
     CHECK(model.pick(0).row == SelectRow::Variant);
-    // P2 is Jude: Level is followed by Control, then Ready.
+    // P2 is Jude: Level is followed by Variant too, then Control and Ready.
     model.apply(1, SelectAction::Down);
+    model.apply(1, SelectAction::Down);
+    CHECK(model.pick(1).row == SelectRow::Variant);
     model.apply(1, SelectAction::Down);
     CHECK(model.pick(1).row == SelectRow::Control);
     model.apply(1, SelectAction::Down);
@@ -70,23 +72,26 @@ void variantRowOnlyForLudger() {
     CHECK(model.pick(1).row == SelectRow::Ready);
 }
 
-void ludgerVariantCycles() {
+void versionCycles() {
     LocalVsModel model;
-    CHECK(model.pick(0).ludger_mode == tox2::LudgerMode::Balanced);
+    CHECK(model.pick(0).version == tox2::CharacterVersion::Balanced);
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Right);
-    CHECK(model.pick(0).ludger_mode == tox2::LudgerMode::Unleashed);
+    CHECK(model.pick(0).version == tox2::CharacterVersion::Chaos);
     model.apply(0, SelectAction::Right);  // wraps
-    CHECK(model.pick(0).ludger_mode == tox2::LudgerMode::Balanced);
+    CHECK(model.pick(0).version == tox2::CharacterVersion::Balanced);
     model.apply(0, SelectAction::Left);
-    CHECK(model.pick(0).ludger_mode == tox2::LudgerMode::Unleashed);
+    CHECK(model.pick(0).version == tox2::CharacterVersion::Chaos);
+    CHECK(std::string(tox2::characterVersionName(tox2::kLudger, tox2::CharacterVersion::Chaos)) == "Chaos Ludger");
+    CHECK(std::string(tox2::characterVersionName(1, tox2::CharacterVersion::Balanced)) == "Balanced");
 }
 
 void controlRowCycles() {
     LocalVsModel model;
     // Both start on Semi-Auto, like a new game; Right steps Semi-Auto -> Manual -> Auto as the game's Select does.
     CHECK(model.pick(1).control == tox2::ControlMode::SemiAuto);
+    model.apply(1, SelectAction::Down);
     model.apply(1, SelectAction::Down);
     model.apply(1, SelectAction::Down);
     CHECK(model.pick(1).row == SelectRow::Control);
@@ -130,7 +135,7 @@ void bothReadyConfirms() {
     model.apply(0, SelectAction::Back);
     CHECK(!model.pick(0).ready);
     for (int i = 0; i < 5; ++i) model.apply(0, SelectAction::Accept);
-    for (int i = 0; i < 4; ++i) model.apply(1, SelectAction::Accept);
+    for (int i = 0; i < 5; ++i) model.apply(1, SelectAction::Accept);
     CHECK(model.bothReady());
 
     // The countdown: 3, 2, 1, then started.
@@ -465,11 +470,11 @@ int main() {
     comboScalingFollowsTheDraft();
     startsOnDifferentCharacters();
     characterSkipsTheOtherPlayers();
-    variantRowOnlyForLudger();
+    variantRowForEveryCharacter();
     ludgerWeaponRowPicksHisSwords();
     weaponTableReadsAttackValues();
     strongStarterRaisesTheOpponent();
-    ludgerVariantCycles();
+    versionCycles();
     controlRowCycles();
     levelCycles();
     versusEntrySkipsOnline();

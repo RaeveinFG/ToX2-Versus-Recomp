@@ -137,6 +137,16 @@ void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
     (void)addr;
 }
 
+void tox2HitRollHook(Tox2PpuContext* ctx, uint8_t* base) {
+    (void)ctx;
+    (void)base;
+}
+
+void tox2HitEffectsHook(Tox2PpuContext* ctx, uint8_t* base) {
+    (void)ctx;
+    (void)base;
+}
+
 void tox2Unhandled(Tox2PpuContext* ctx, uint8_t* base, uint32_t site, uint32_t word) {
     (void)ctx;
     (void)base;

@@ -609,13 +609,16 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
     for (int player = 0; player < 2; ++player) {
         const PlayerPick& pick = model.pick(player);
         // Balanced Ludger keeps his three weapons, the arte button and the right stick, but nothing with L1 held.
-        if (pick.character != kLudger || pick.ludger_mode != LudgerMode::Balanced) continue;
+        if (pick.character != kLudger || pick.version != CharacterVersion::Balanced) continue;
         if (!writeCharacterFields(kLudger, ludgerL1ClearFields())) return "Ludger's artes could not be written.";
     }
     const auto balanced = [&](int player) {
-        return model.pick(player).character == kLudger && model.pick(player).ludger_mode == LudgerMode::Balanced;
+        return model.pick(player).character == kLudger && model.pick(player).version == CharacterVersion::Balanced;
     };
     setLudgerL1Lock(balanced(0) || balanced(1));
+    // The ailment rules follow the versions: Balanced only while both picked it; either player's Chaos wins.
+    setPvpBalancedRules(model.pick(0).version == CharacterVersion::Balanced &&
+                        model.pick(1).version == CharacterVersion::Balanced);
     if (!allGearGiven()) giveAllGear();
     for (int player = 0; player < 2; ++player) {
         // The game works the weapon's values out from the slot every frame; All Gear keeps the bag stocked.
@@ -644,7 +647,7 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
     }
     for (int player = 0; player < 2; ++player) {
         const PlayerPick& pick = model.pick(player);
-        std::string extra = pick.character == kLudger ? std::format(", {}", ludgerModeName(pick.ludger_mode)) : "";
+        std::string extra = std::format(", {}", characterVersionName(pick.character, pick.version));
         const auto describe = [](const char* what, const WeaponOption* weapon) {
             if (weapon == nullptr) return std::string();
             return std::format(", {} {:#x} {} ({}/{})", what, weapon->number, weapon->name, weapon->p_atk,
@@ -857,6 +860,29 @@ public:
             // The same as F8: the battle menu's artes page for player 1.
             pvp::rowLabel("Artes");
             if (pvp::choice(theme, "Open menu (F8)##training", false)) requestPvpTrainingArtesMenu();
+        }
+        // Test (2026-12-19): Ludger's arte use counts to 9,999, shown in normal play too so a field battle's results
+        // screen can apply the use bonuses. Each character record holds one use count per arte (Azure Edge +0x1928,
+        // Falling Snow +0x1930, Hunting Phoenix +0x1934, one slot per internal arte number). Writing +0x1500..+0x1c80
+        // for every character crashed the next field battle, so this writes only the part where Ludger's counts were
+        // seen: +0x1864..+0x1950, which includes his Dual Blades artes A_A_00..A_A_15 (+0x190c..+0x1948).
+        pvp::rowLabel("Arte Uses");
+        // 9999 is the last use milestone (a chance to use no AC while linked); 9998 stays just under it.
+        constexpr std::array<std::uint32_t, 2> kArteUseChoices = {9999u, 9998u};
+        for (std::size_t i = 0; i < kArteUseChoices.size(); ++i) {
+            if (i != 0) ImGui::SameLine();
+            const std::uint32_t uses = kArteUseChoices[i];
+            const std::string label = std::format("Ludger {} (test)##arteuses", uses);
+            if (pvp::choice(theme, label.c_str(), false)) {
+                constexpr std::uint32_t kArteUsesFirst = 0x1864u;
+                constexpr std::uint32_t kArteUsesEnd = 0x1950u;
+                LevelFields fields;
+                for (std::uint32_t offset = kArteUsesFirst; offset < kArteUsesEnd; offset += 4u)
+                    fields.emplace_back(offset, uses);
+                const bool written = writeCharacterFields(kLudger, fields);
+                logInfo("TRAINING: Ludger arte uses set to {} (+0x{:x}..+0x{:x}): {}", uses, kArteUsesFirst,
+                        kArteUsesEnd, written ? "ok" : "failed");
+            }
         }
         // Everyone fights with the characters from pvp-characters.bin; the save's own come back when switched off.
         static bool characters_failed = false;

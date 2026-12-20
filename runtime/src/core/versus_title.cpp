@@ -26,6 +26,7 @@
 #include "core/game_mode.h"
 #include "hle/hle.h"
 #include "core/log.h"
+#include "core/threads.h"
 
 namespace tox2 {
 namespace {
@@ -288,6 +289,7 @@ void runQueuedBattle(Tox2PpuContext* ctx, std::uint8_t* base) {
     const std::uint32_t opd = tox2Read32(base, kNativeTable + (kStartBattle * 4));
     logInfo("VERSUS: battle {:08x} type {} slot ({:#x}, {}) through #{} opd {:#x}", words[0], words[2], words[3],
             words[6], kStartBattle, opd);
+    requestPvpNewBattle();
     callGuestFunction(ctx, base, opd, {vm});
     // Everything comes back, the dispatcher's pending jump (jump_target / jump_site) included: the native that
     // brought us here runs next from that state.

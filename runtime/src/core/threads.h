@@ -694,7 +694,17 @@ inline std::atomic<std::uint8_t> g_pvp_forced_left_y{0x80};
 inline std::atomic<std::uint32_t> g_pvp_score[2] = {0, 0};
 inline std::atomic<std::uint32_t> g_pvp_player1_slot{0};
 inline std::atomic<std::uint32_t> g_pvp_player2_slot{1};
+inline std::atomic<bool> g_pvp_new_battle{false};
+inline std::atomic<bool> g_pvp_balanced_rules{true};
 }  // namespace detail
+// Local VS: the Versus ailment rules (halved ailments, the Stun limits, no Confusion) are on while both players picked
+// Balanced; a Chaos pick on either side turns them off for the duel.
+inline bool pvpBalancedRules() { return detail::g_pvp_balanced_rules.load(); }
+inline void setPvpBalancedRules(bool balanced) { detail::g_pvp_balanced_rules.store(balanced); }
+// Versus starts a battle: the PvP state starts over at the next battle actor even when the new battle's actors sit at
+// the previous battle's addresses (seen after a flee: the stale state froze the battle's opening).
+inline void requestPvpNewBattle() { detail::g_pvp_new_battle.store(true); }
+inline bool takePvpNewBattle() { return detail::g_pvp_new_battle.exchange(false); }
 inline bool pvpHostile(std::uint32_t slot) { return (detail::g_pvp_hostile_mask.load() >> slot) & 1u; }
 inline void setPvpHostile(std::uint32_t slot, bool hostile) {
     if (hostile) {

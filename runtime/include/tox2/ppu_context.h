@@ -150,6 +150,8 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base);
 void tox2PadReadHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
 void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
 void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
+void tox2HitRollHook(Tox2PpuContext* ctx, uint8_t* base);
+void tox2HitEffectsHook(Tox2PpuContext* ctx, uint8_t* base);
 void tox2FunctionTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
 // Research trace (TOX2_TRACE_FUNCTIONS=<addr>,<addr>,...): one bit per 4-byte code address; null while it is off.
 extern const uint32_t* tox2_function_trace_bits;
@@ -329,6 +331,14 @@ TOX2_FORCEINLINE void tox2Enter(Tox2PpuContext* ctx, uint8_t* base, uint32_t add
     // Stage names: the game's snprintf stub, which builds the battle arena name (BTL_%03d) and map names.
     if (addr == 0x009b4408u) {
         tox2StageNameHook(ctx, base, addr);
+    }
+    // Hit effects: the game's random range function, called from the hit code's effect roll (return 0x88190).
+    if (addr == 0x009b47d8u && ctx->lr == 0x00088190u) {
+        tox2HitRollHook(ctx, base);
+    }
+    // Hit effects of one hit (r3 the actor hit, r4 the hit): marks back hits for the Versus damage rule.
+    if (addr == 0x00087d04u) {
+        tox2HitEffectsHook(ctx, base);
     }
     // Research trace of chosen functions (TOX2_TRACE_FUNCTIONS); one load and a branch while it is off.
     if (tox2_function_trace_bits != NULL && addr < 0x01000000u &&

@@ -23,18 +23,28 @@ const char* controlModeName(ControlMode mode) {
     return "";
 }
 
-const char* ludgerModeName(LudgerMode mode) {
-    switch (mode) {
-        case LudgerMode::Balanced: return "Balanced Ludger";
-        case LudgerMode::Unleashed: return "Ludger Unleashed";
+const char* characterVersionName(std::uint32_t character, CharacterVersion version) {
+    const bool ludger = character == kLudger;
+    switch (version) {
+        case CharacterVersion::Balanced: return ludger ? "Balanced Ludger" : "Balanced";
+        case CharacterVersion::Chaos: return ludger ? "Chaos Ludger" : "Chaos";
     }
     return "?";
 }
 
-std::array<const char*, 2> ludgerModeDescription(LudgerMode mode) {
-    switch (mode) {
-        case LudgerMode::Balanced: return {"24 artes: 3 weapons x 8", "(arte button + right stick), none with L1."};
-        case LudgerMode::Unleashed: return {"48 artes: 3 weapons x 16", "(arte button + right stick, with L1 too)."};
+std::array<const char*, 2> characterVersionDescription(std::uint32_t character, CharacterVersion version) {
+    if (character == kLudger) {
+        switch (version) {
+            case CharacterVersion::Balanced: return {"Versus rules. 24 artes: 3 weapons x 8,", "none with L1."};
+            case CharacterVersion::Chaos:
+                return {"Game's ailment rules. 48 artes, L1 too;", "artes still follow the Balanced rules."};
+        }
+    }
+    switch (version) {
+        case CharacterVersion::Balanced:
+            return {"Versus rules: ailments last half as long,", "Stun limits, no Confusion."};
+        case CharacterVersion::Chaos:
+            return {"The game's own ailment rules (full length);", "artes still follow the Balanced rules."};
     }
     return {"", ""};
 }
@@ -123,7 +133,6 @@ const WeaponOption* LocalVsModel::ludgerGuns(int player) const {
 }
 
 bool LocalVsModel::rowShown(const PlayerPick& pick, SelectRow row) const {
-    if (row == SelectRow::Variant) return pick.character == kLudger;
     if (row == SelectRow::Weapon) return !weapons_[pick.character].options.empty();
     return true;
 }
@@ -160,8 +169,8 @@ void LocalVsModel::change(int player, int step) {
             break;
         }
         case SelectRow::Variant: {
-            const auto count = static_cast<int>(kLudgerModeCount);
-            pick.ludger_mode = static_cast<LudgerMode>((static_cast<int>(pick.ludger_mode) + step + count) % count);
+            const auto count = static_cast<int>(kCharacterVersionCount);
+            pick.version = static_cast<CharacterVersion>((static_cast<int>(pick.version) + step + count) % count);
             break;
         }
         case SelectRow::Control: {
