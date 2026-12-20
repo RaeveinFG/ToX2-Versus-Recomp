@@ -134,6 +134,8 @@ std::uint32_t portCount() { return std::min(g_pad.max_connect, kMaxPorts); }
 
 // Ports 0 and 1's scripted buttons: bit 31 set while a script runs, digital1 in bits 0-15, digital2 in bits 16-30.
 std::array<std::atomic<std::uint32_t>, 2> g_pad_script{};
+// The left stick while a script runs: 0x80000000 | x << 8 | y, 0 for centred.
+std::array<std::atomic<std::uint32_t>, 2> g_pad_script_stick{};
 
 // Polls the provider and brings the status the game sees in line with it (a plug or unplug sets
 // the assign-changed flag, which cellPadGetInfo2 reports once).
@@ -279,6 +281,10 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         state = neutralPadState();
         state.button[kPadButtonDigital1] = digital1;
         state.button[kPadButtonDigital2] = digital2;
+        if (const std::uint32_t stick = g_pad_script_stick[port].load(); (stick & 0x80000000u) != 0u) {
+            state.button[kPadButtonAnalogLeftX] = static_cast<std::uint16_t>((stick >> 8) & 0xffu);
+            state.button[kPadButtonAnalogLeftY] = static_cast<std::uint16_t>(stick & 0xffu);
+        }
         // Pressure words, CellPad order from word 8: right, left, up, down, triangle, circle, cross, square, L1,
         // R1, L2, R2. The d-pad bits are 0x20 right, 0x80 left, 0x10 up, 0x40 down in digital1.
         constexpr std::array<std::pair<std::uint16_t, std::size_t>, 4> kDpad{
@@ -297,7 +303,9 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
     // Versus mode in the field: Select (Back on most pads) held for half a second asks for the Versus menu, as F6
     // does (RaeveinFG, 2026-12-20). Checked here because the overlay runs only while it draws something. A short
     // tap stays the game's.
-    if (tox2::versusMode() && !tox2::pvpLocalVsDuel() && port < 2) {
+    // In a Training duel the same hold opens the Training settings page (RaeveinFG, 2026-12-20).
+    const bool training_duel = tox2::pvpLocalVsDuel() && tox2::pvpTraining();
+    if (tox2::versusMode() && (!tox2::pvpLocalVsDuel() || training_duel) && port < 2) {
         static std::array<std::chrono::steady_clock::time_point, 2> select_since{};
         static std::array<bool, 2> select_sent{};
         const auto now = std::chrono::steady_clock::now();
@@ -308,7 +316,11 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
             select_since[port] = now;
         } else if (!select_sent[port] && now - select_since[port] >= std::chrono::milliseconds(500)) {
             select_sent[port] = true;
-            tox2::requestVersusMenu();
+            if (training_duel) {
+                tox2::requestTrainingMenu();
+            } else {
+                tox2::requestVersusMenu();
+            }
         }
     }
     // Local VS balance (RaeveinFG, 2026-12-20): a fighter with 0 AC cannot free-run away (L2 held); steps stay.
@@ -387,6 +399,12 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         state.button[kPadButtonDigital2] &= ~kTriangle;
         state.button[kPadButtonPressureFirst + kTrianglePressure] = 0;
         state.button[kPadButtonDigital1] &= ~(kStart | kSelect);
+        // No d-pad either (RaeveinFG, 2026-12-20): its directions link to a party member, and in a duel that is the
+        // opponent (a linked fighter is run by the partner AI). Movement is on the left stick. The leave-the-battle
+        // presses after a declined rematch are scripted and not filtered here.
+        constexpr std::uint16_t kDpad = 0x10u | 0x20u | 0x40u | 0x80u;  // digital1: up, right, down, left
+        state.button[kPadButtonDigital1] &= ~kDpad;
+        for (std::size_t i = 0; i < 4; ++i) state.button[kPadButtonPressureFirst + i] = 0;
         // Forfeit: L3 + R3 (digital1 0x02 and 0x04) held for 2 s loses the set; the other player wins it at once.
         // Start pauses the game, so it cannot be part of it. L3 + R3 is Ludger's transformation, which a Local VS
         // duel blocks anyway (setPadTransformBlock); for everyone the pair never reaches the game together. Port 0
@@ -591,6 +609,11 @@ void setPadScript(std::uint16_t digital1, std::uint16_t digital2) { setPadScript
 void setPadScriptHeld(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2) {
     if (port >= g_pad_script.size()) return;
     g_pad_script[port].store(0x80000000u | digital1 | (static_cast<std::uint32_t>(digital2 & 0x7fffu) << 16));
+}
+
+void setPadScriptStick(std::uint32_t port, std::optional<std::pair<std::uint8_t, std::uint8_t>> stick) {
+    if (port >= g_pad_script_stick.size()) return;
+    g_pad_script_stick[port].store(stick ? 0x80000000u | (std::uint32_t{stick->first} << 8) | stick->second : 0u);
 }
 
 void setPadScriptOn(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2) {

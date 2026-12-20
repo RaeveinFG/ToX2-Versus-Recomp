@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <span>
 #include <string>
 #include <string_view>
@@ -210,6 +211,8 @@ void setPadHeldByOverlay(bool held);
 void setPadScript(std::uint16_t digital1, std::uint16_t digital2);
 // The same on port 0 or 1; it also runs while the overlay holds the pads.
 void setPadScriptOn(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2);
+// The left stick (x, y; 0x80 centred, y 0x00 up) while port's script runs; empty for centred.
+void setPadScriptStick(std::uint32_t port, std::optional<std::pair<std::uint8_t, std::uint8_t>> stick);
 // A script that runs even with no button pressed (the training opponent standing still); setPadScriptOn(port, 0, 0)
 // ends it. A scripted port counts as connected, so it works without a second pad.
 void setPadScriptHeld(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2);

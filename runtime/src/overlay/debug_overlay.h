@@ -82,7 +82,9 @@ public:
     ImGuiContext* imguiContext() const { return imgui_; }
 
     PresentOverlayRequests onFlip(const PresentFrameInfo& info) override;
-    bool wantsDraw() const override { return (anyVisible() || hudVisible() || versusMenuRequested()) && !failed(); }
+    bool wantsDraw() const override {
+        return (anyVisible() || hudVisible() || versusMenuRequested() || trainingMenuRequested()) && !failed();
+    }
     void record(VkCommandBuffer cmd, const Presenter::Target& target) override;
 
 private:
@@ -107,6 +109,14 @@ private:
     void applyLocalVsDefaults();
     // The rounds prompt, once per frame while it is open; true while it is.
     bool updateRoundsPrompt();
+    // The controller Training settings page (Select held in a Training duel); the selected row while open.
+    std::optional<int> training_menu_;
+    // The opponent picked on the page: applied when the page closes, so Guard and CPU both start then (CPU used to
+    // start at once and attack while the page was up).
+    std::uint32_t training_menu_behaviour_ = 0;
+    void updateTrainingMenu();
+    void checkTrainingShortcuts();
+    void applyTrainingStrategy(bool run_away);
     // Starts reading the arte catalog from the install (once), and takes it when it is ready.
     void pollArteCatalog();
     // Opens the arte select for the fighters picked on `model`; false when there is no catalog to pick from.
@@ -174,21 +184,37 @@ private:
     TrainingBehaviour training_behaviour_ = TrainingBehaviour::Stand;  // what the opponent does now
     // The duel running now is a training one: player 2's port is scripted while it lasts.
     bool training_duel_ = false;
+    // Training: player 1's character, and the first right stick shortcut (normal or L1) that holds something other
+    // than an arte of their own (an ally's arte does nothing in a duel), empty when none; checked twice a second.
+    std::uint32_t training_p1_character_ = 0;
+    std::uint32_t training_p2_character_ = 0;
+    // Run away: the opponent's own distance Strategy while "Be Careful" replaces it.
+    std::optional<std::uint32_t> training_strategy_saved_;
+    // The dummy's dodge: backsteps still to do since the last trigger, when it was armed or last stepped, and
+    // whether the current backstep has been counted.
+    int dodges_left_ = 0;
+    std::int64_t dodge_armed_at_ = 0;
+    bool dodge_stepping_ = false;
+    std::optional<std::string> training_shortcut_warning_;
+    std::chrono::steady_clock::time_point training_shortcut_checked_{};
+    std::array<std::uint32_t, 16> training_shortcut_words_{};
     std::uint32_t local_vs_rounds_to_win_ = 3;  // from the rounds prompt (3: best of 5, the default)
     // The rounds prompt before the fighters: 0 Best of 5, 1 Best of 3; empty once answered.
     std::optional<int> rounds_prompt_;
     // The arte select between the fighters and the match (Local VS only). Each player's artes per arte button
-    // direction (neutral, up, side, down; 0 none), one set per weapon for Ludger (dual swords, hammer, guns).
+    // direction (neutral, up, side, down) and right stick shortcut (slots 4..7; 0 none), one set per weapon for
+    // Ludger (dual swords, hammer, guns).
+    static constexpr std::size_t kArteSlots = 8;
     struct ArtePick {
         std::uint32_t character = 0;
         int tab = 0;
         int row = 0;
         bool ready = false;
         int loadout = 0;  // 0..2, L2/R2
-        std::array<std::array<std::uint16_t, 4>, 3> slots{};
+        std::array<std::array<std::uint16_t, kArteSlots>, 3> slots{};
         std::uint16_t shoulders = 0;  // L1/R1/L2/R2 held last frame, for presses
     };
-    using ArteSets = std::array<std::array<std::uint16_t, 4>, 3>;
+    using ArteSets = std::array<std::array<std::uint16_t, kArteSlots>, 3>;
     // The saved loadouts (localvs-artes.txt): per player, character and loadout, and each player's last loadout.
     std::map<std::tuple<int, std::uint32_t, int>, ArteSets> arte_loadouts_;
     std::map<std::pair<int, std::uint32_t>, int> arte_last_loadout_;

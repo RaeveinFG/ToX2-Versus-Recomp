@@ -831,10 +831,11 @@ public:
         if (pvpTraining()) {
             ImGui::SeparatorText("Training Settings");
             pvp::rowLabel("Opponent");
-            constexpr std::array<std::pair<std::uint32_t, const char*>, 3> kBehaviours{
-                    {{kTrainingStand, "Stand##training"},
-                     {kTrainingGuard, "Guard##training"},
-                     {kTrainingCpu, "CPU##training"}}};
+            constexpr std::array<std::pair<std::uint32_t, const char*>, 4> kBehaviours{
+                    {{kTrainingStand, "Dummy##training"},
+                     {kTrainingCpu, "CPU##training"},
+                     {kTrainingRunAway, "Run away (WIP)##training"},
+                     {kTrainingHuman, "Player 2##training"}}};
             for (std::size_t i = 0; i < kBehaviours.size(); ++i) {
                 if (i != 0) ImGui::SameLine();
                 const auto& [behaviour, label] = kBehaviours[i];
@@ -1328,6 +1329,8 @@ std::uint64_t g_faces_texture = 0;
 std::uint32_t g_faces_present = 0;
 float g_atlas_height = static_cast<float>(kFaceHeight);
 float g_atlas_width = static_cast<float>(kFaceAtlasWidth);  // widened when the HUD art is added
+// The menu and ribbon text font (Cinzel), set once the overlay has its fonts; null: the overlay's own font.
+ImFont* g_title_font = nullptr;
 
 #include "overlay/versus_hud_art.inc"
 
@@ -1362,7 +1365,9 @@ enum class HudPiece : std::uint8_t {
     ForfeitFill,
     ForfeitFull,
     MenuFirst,  // MenuPiece order from here (overlay_panels.h)
-    Count = MenuFirst + 16
+    RoundRibbon = MenuFirst + 16,
+    TrainingWindow,
+    Count
 };
 struct HudRect {
     float x = 0, y = 0, w = 0, h = 0;  // pixels in the atlas
@@ -1438,30 +1443,42 @@ bool appendVersusHudArt(FaceAtlas& atlas) {
 
 bool menuArtLoaded() { return g_hud_art; }
 
+void setVersusTitleFont(ImFont* font) { g_title_font = font; }
+
+bool drawDuelWindowFrame(ImDrawList* draw, ImVec2 min, ImVec2 max) {
+    if (!pvpLocalVsDuel()) return false;  // the F3 trainer's window keeps its gradient
+    // A dark fill first: the frame's middle is see-through in places.
+    draw->AddRectFilled(min, max, IM_COL32(0x16, 0x0b, 0x2a, 0xf0), 6.0f);
+    return drawMenuPiece(draw, MenuPiece::TrainingWindow, min, max, 1.0f);
+}
+
 bool drawMenuPiece(ImDrawList* draw, MenuPiece piece, ImVec2 min, ImVec2 max, float scale) {
     if (!g_hud_art) return false;
     // Per piece: the glow margin around the visible panel and the 9-slice edge (0: drawn whole), in texture pixels.
     struct Slice {
         float glow;
         float edge;
+        float top = 0;  // a taller top edge (a header band); 0: the same as `edge`
     };
-    constexpr std::array<Slice, 16> kSlices = {{
-            {0, 28},   // CardNormal
-            {22, 50},  // CardSelected
-            {0, 28},   // CardReady
-            {0, 20},   // RowNormal
-            {16, 36},  // RowHighlight
-            {16, 0},   // BadgeReady
-            {0, 18},   // ArteRowNormal
-            {16, 34},  // ArteRowHighlight
-            {0, 16},   // TabNormal
-            {0, 16},   // TabActive
-            {0, 0},    // DirNeutral
-            {0, 0},    // DirUp
-            {0, 0},    // DirSide
-            {0, 0},    // DirDown
-            {0, 40},   // MenuPanel
-            {14, 0},   // MenuTitle
+    constexpr std::array<Slice, 18> kSlices = {{
+            {0, 28},      // CardNormal
+            {22, 50},     // CardSelected
+            {0, 28},      // CardReady
+            {0, 20},      // RowNormal
+            {16, 36},     // RowHighlight
+            {16, 0},      // BadgeReady
+            {0, 18},      // ArteRowNormal
+            {16, 34},     // ArteRowHighlight
+            {0, 16},      // TabNormal
+            {0, 16},      // TabActive
+            {0, 0},       // DirNeutral
+            {0, 0},       // DirUp
+            {0, 0},       // DirSide
+            {0, 0},       // DirDown
+            {0, 40},      // MenuPanel
+            {14, 0},      // MenuTitle
+            {0, 0},       // RoundRibbonSlot
+            {6, 28, 64},  // TrainingWindow
     }};
     const auto index = static_cast<std::size_t>(piece);
     const Slice slice = kSlices[index];
@@ -1476,11 +1493,13 @@ bool drawMenuPiece(ImDrawList* draw, MenuPiece piece, ImVec2 min, ImVec2 max, fl
         return true;
     }
     // Nine parts: corners at their size, edges and middle stretched.
+    const float top_edge = slice.top > 0.0f ? slice.top : slice.edge;
     const float e = std::min({slice.edge * scale, (b.x - a.x) * 0.5f, (b.y - a.y) * 0.5f});
+    const float et = std::min(top_edge * scale, (b.y - a.y) - e);
     const std::array<float, 4> xs = {a.x, a.x + e, b.x - e, b.x};
-    const std::array<float, 4> ys = {a.y, a.y + e, b.y - e, b.y};
+    const std::array<float, 4> ys = {a.y, a.y + et, b.y - e, b.y};
     const std::array<float, 4> us = {0.0f, slice.edge, r.w - slice.edge, r.w};
-    const std::array<float, 4> vs = {0.0f, slice.edge, r.h - slice.edge, r.h};
+    const std::array<float, 4> vs = {0.0f, top_edge, r.h - slice.edge, r.h};
     for (std::size_t row = 0; row < 3; ++row) {
         for (std::size_t col = 0; col < 3; ++col) {
             draw->AddImage(texture, ImVec2(xs[col], ys[row]), ImVec2(xs[col + 1], ys[row + 1]), uv(us[col], vs[row]),
@@ -1556,6 +1575,32 @@ void hudPiece(ImDrawList* draw, HudPiece piece, float x, float y, float frac, bo
     } else {
         draw->AddImage(texture, p0, p1, ImVec2(ub, v0), ImVec2(ua, v1), tint);
     }
+}
+
+// The round ribbon at 70 % of its size, centred under the round dial, with `text` on it (pink for FIGHT! and K.O.,
+// gold otherwise).
+void drawRoundRibbon(ImDrawList* draw, const char* text, bool pink, ImVec2 display) {
+    constexpr float kScale = 0.7f;
+    constexpr float kTop = 240.0f;  // design units, under the win markers
+    const float u = display.y / 1080.0f;
+    const HudRect& r = g_hud_rects[static_cast<std::size_t>(HudPiece::RoundRibbon)];
+    const float w = r.w * kScale * u;
+    const float h = r.h * kScale * u;
+    const ImVec2 p0((display.x - w) * 0.5f, kTop * u);
+    const ImVec2 p1(p0.x + w, p0.y + h);
+    draw->AddImage(static_cast<ImTextureID>(g_faces_texture), p0, p1, ImVec2(r.x / g_atlas_width, r.y / g_atlas_height),
+                   ImVec2((r.x + r.w) / g_atlas_width, (r.y + r.h) / g_atlas_height));
+    ImFont* face = g_title_font != nullptr ? g_title_font : ImGui::GetFont();
+    const float size = 52.0f * u;
+    const ImVec2 extent = face->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+    const ImVec2 at((display.x - extent.x) * 0.5f, p0.y + (h - extent.y) * 0.5f);
+    const float outline = 2.0f * u;
+    const ImU32 dark = IM_COL32(0, 0, 0, 220);
+    for (const ImVec2 offset :
+         {ImVec2(-outline, 0.0f), ImVec2(outline, 0.0f), ImVec2(0.0f, -outline), ImVec2(0.0f, outline)}) {
+        draw->AddText(face, size, ImVec2(at.x + offset.x, at.y + offset.y), dark, text);
+    }
+    draw->AddText(face, size, at, pink ? IM_COL32(0xff, 0x4f, 0x9a, 0xff) : IM_COL32(0xf6, 0xd6, 0x82, 0xff), text);
 }
 
 // A banner piece centred across the screen, its top at design y `top`, at `scale` of its size.
@@ -1701,8 +1746,12 @@ void drawVersusTopBarArt(bool declined) {
         hudPiece(draw, HudPiece::RoundDial, mid / u - 180.0f, 30.0f, 1.0f, true, u, display.x);
         constexpr std::array<const char*, 10> kRoman{"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
         const std::uint32_t round = std::min<std::uint32_t>(pvpScore(0) + pvpScore(1), 9u);
-        text(15.0f * u, ImVec2(mid, 70.0f * u), ImGui::GetColorU32(rgb(kGold)), "ROUND", 0.5f);
-        text(34.0f * u, ImVec2(mid, 100.0f * u), ImGui::GetColorU32(rgb(kWhite)), kRoman[round], 0.5f);
+        if (pvpTraining()) {  // no rounds in training: the dial names the mode
+            text(24.0f * u, ImVec2(mid, 88.0f * u), ImGui::GetColorU32(rgb(kGold)), "TRAINING", 0.5f);
+        } else {
+            text(15.0f * u, ImVec2(mid, 70.0f * u), ImGui::GetColorU32(rgb(kGold)), "ROUND", 0.5f);
+            text(34.0f * u, ImVec2(mid, 100.0f * u), ImGui::GetColorU32(rgb(kWhite)), kRoman[round], 0.5f);
+        }
         if (pvpRounds() && !pvpTraining()) {  // training keeps no score
             const std::uint32_t to_win = pvpRoundsToWin();
             for (int player = 0; player < 2; player++) {
@@ -1712,11 +1761,14 @@ void drawVersusTopBarArt(bool declined) {
                              player == 0, u, display.x);
                 }
             }
-            // The result as Raven's banners: P1/P2 WINS at two thirds size, LEAVING THE BATTLE under it.
+            // The result on the round ribbon under the dial, LEAVING THE BATTLE under it.
             const bool p1 = pvpScore(0) >= to_win;
             if (p1 || pvpScore(1) >= to_win) {
-                hudBanner(draw, p1 ? HudPiece::BannerP1Wins : HudPiece::BannerP2Wins, 250.0f, 0.66f, u, display.x);
-                if (declined) hudBanner(draw, HudPiece::BannerLeaving, 440.0f, 0.4f, u, display.x);
+                drawRoundRibbon(draw, p1 ? "P1 WINS" : "P2 WINS", false, display);
+                if (declined) {
+                    text(20.0f * u, ImVec2(mid, 380.0f * u), ImGui::GetColorU32(rgb(kWhite)), "LEAVING THE BATTLE",
+                         0.5f);
+                }
             }
         }
         // The forfeit hold (L3 + R3, 2 s) on the holder's side, above the control chip.
@@ -1987,8 +2039,12 @@ void drawVersusTopBar(bool declined) {
         draw->AddCircle(emblem, 50.0f * u, ImGui::GetColorU32(rgb(kCyan, 0.6f)), 0, 1.5f * u);
         constexpr std::array<const char*, 10> kRoman{"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
         const std::uint32_t round = std::min<std::uint32_t>(pvpScore(0) + pvpScore(1), 9u);
-        text(14.0f * u, ImVec2(mid, emblem.y - 16.0f * u), ImGui::GetColorU32(rgb(kCyanText)), "ROUND", 0.5f);
-        text(34.0f * u, ImVec2(mid, emblem.y + 14.0f * u), ImGui::GetColorU32(rgb(0xe0f2fe)), kRoman[round], 0.5f);
+        if (pvpTraining()) {
+            text(20.0f * u, ImVec2(mid, emblem.y), ImGui::GetColorU32(rgb(kCyanText)), "TRAINING", 0.5f);
+        } else {
+            text(14.0f * u, ImVec2(mid, emblem.y - 16.0f * u), ImGui::GetColorU32(rgb(kCyanText)), "ROUND", 0.5f);
+            text(34.0f * u, ImVec2(mid, emblem.y + 14.0f * u), ImGui::GetColorU32(rgb(0xe0f2fe)), kRoman[round], 0.5f);
+        }
         if (pvpRounds() && !pvpTraining()) {  // training keeps no score
             const std::uint32_t to_win = pvpRoundsToWin();
             for (int player = 0; player < 2; player++) {
@@ -2085,36 +2141,31 @@ void drawRematchPrompt(const std::array<int, 2>& choice, const std::array<bool, 
 
 void drawRoundBanner(const char* text) {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    // Raven's banners when the art is loaded: ROUND I..V (FINAL ROUND when both are one round from the set), FIGHT!,
-    // K.O. Anything else falls back to the drawn text.
+    // The round ribbon when the art is loaded: a thin strip under the round dial with the text on it (ROUND II,
+    // FINAL ROUND, FIGHT!, K.O.). The full-screen banners covered too much (RaeveinFG, 2026-12-20).
     if (g_hud_art) {
-        std::optional<HudPiece> piece;
-        const std::string_view shown(text);
-        if (shown == "FIGHT!") {
-            piece = HudPiece::BannerFight;
-        } else if (shown == "K.O.") {
-            piece = HudPiece::BannerKo;
-        } else if (shown.starts_with("ROUND ")) {
+        std::string shown(text);
+        if (shown.starts_with("ROUND ")) {
             const std::uint32_t to_win = pvpRoundsToWin();
             const int round = std::atoi(text + 6);
+            constexpr std::array<const char*, 10> kRoman = {"", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"};
             if (to_win > 1 && pvpScore(0) == to_win - 1 && pvpScore(1) == to_win - 1) {
-                piece = HudPiece::BannerFinalRound;
-            } else if (round >= 1 && round <= 5) {
-                piece = static_cast<HudPiece>(static_cast<int>(HudPiece::BannerRound1) + round - 1);
+                shown = "FINAL ROUND";
+            } else if (round >= 1 && round <= 9) {
+                shown = std::string("ROUND ") + kRoman[static_cast<std::size_t>(round)];
             }
         }
-        if (piece) {
-            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-            ImGui::SetNextWindowSize(display);
-            constexpr ImGuiWindowFlags kArtFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
-                                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
-                                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
-            if (ImGui::Begin("Round banner", nullptr, kArtFlags)) {
-                hudBanner(ImGui::GetWindowDrawList(), *piece, 390.0f, 1.0f, display.y / 1080.0f, display.x);
-            }
-            ImGui::End();
-            return;
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(display);
+        constexpr ImGuiWindowFlags kArtFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                                               ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                               ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+        if (ImGui::Begin("Round banner", nullptr, kArtFlags)) {
+            const bool pink = shown == "FIGHT!" || shown == "K.O.";
+            drawRoundRibbon(ImGui::GetWindowDrawList(), shown.c_str(), pink, display);
         }
+        ImGui::End();
+        return;
     }
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(display);

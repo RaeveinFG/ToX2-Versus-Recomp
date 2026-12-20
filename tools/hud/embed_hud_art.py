@@ -21,7 +21,11 @@ PIECES = ['hp_bar_frame', 'hp_fill_normal', 'hp_fill_low', 'hp_damage_trail', 't
           'menu:card_normal', 'menu:card_selected', 'menu:card_ready', 'menu:row_normal', 'menu:row_highlight',
           'menu:badge_ready', 'menu:arte_row_normal', 'menu:arte_row_highlight', 'menu:tab_normal', 'menu:tab_active',
           'menu:dir_neutral_32', 'menu:dir_up_32', 'menu:dir_side_32', 'menu:dir_down_32', 'menu:menu_panel',
-          'menu:menu_title']
+          'menu:menu_title',
+          # The round ribbon (drop 2 pack): round start, FIGHT!, K.O. and the result, text drawn on it.
+          'menu:round_ribbon',
+          # The Training F2 window frame (drop 2 pack).
+          'menu:training_window']
 
 
 def main():

@@ -378,11 +378,12 @@ LevelFields ludgerL1ClearFields() {
 
 std::string_view trainingBehaviourName(TrainingBehaviour behaviour) {
     switch (behaviour) {
-        case TrainingBehaviour::Stand: return "Stand";
-        case TrainingBehaviour::Guard: return "Guard";
+        case TrainingBehaviour::Stand: return "Dummy";
         case TrainingBehaviour::Cpu: return "CPU";
+        case TrainingBehaviour::RunAway: return "Run away (WIP)";
+        case TrainingBehaviour::Human: return "Player 2";
     }
-    return "Stand";
+    return "Dummy";
 }
 
 std::string_view trainingRecoverName(TrainingRecover recover) {
@@ -446,9 +447,12 @@ std::string_view TrainingSetup::note() const {
     switch (row_) {
         case TrainingRow::Behaviour:
             switch (behaviour_) {
-                case TrainingBehaviour::Stand: return "The opponent stands still.";
-                case TrainingBehaviour::Guard: return "The opponent holds guard.";
+                case TrainingBehaviour::Stand:
+                    return "A dummy: set its stance, guard and air tech on the training page (hold Select).";
                 case TrainingBehaviour::Cpu: return "The game's battle AI plays the opponent.";
+                case TrainingBehaviour::RunAway:
+                    return "The game's battle AI plays the opponent and keeps its distance once its HP is below 75%.";
+                case TrainingBehaviour::Human: return "Player 2 plays the opponent with the second controller.";
             }
             return "";
         case TrainingRow::Recover:

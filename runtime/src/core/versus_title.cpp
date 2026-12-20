@@ -135,8 +135,18 @@ void runQueuedMove(Tox2PpuContext* ctx, std::uint8_t* base) {
             const auto own = static_cast<std::uint32_t>(callGuestFunction(ctx, base, kGetRotationOpd, {handle}));
             std::array<std::uint32_t, 4> rotation{};
             for (std::uint32_t i = 0; i < 4; ++i) rotation[i] = tox2Read32(base, own + (i * 4));
-            const auto like = static_cast<std::uint32_t>(callGuestFunction(ctx, base, kGetRotationOpd, {like_handle}));
-            for (std::uint32_t i = 0; i < 3; ++i) rotation[i] = tox2Read32(base, like + (i * 4));
+            // The facing is taken from the actor the first time it is asked for in a battle (its handle changes
+            // with the battle) and kept: the hidden arena enemy turns during the duel, and a Training reset later
+            // copied that turn, leaving the players facing away from each other (2026-12-20).
+            static std::uint32_t kept_handle = 0;
+            static std::array<std::uint32_t, 3> kept_rotation{};
+            if (like_handle != kept_handle) {
+                const auto like =
+                        static_cast<std::uint32_t>(callGuestFunction(ctx, base, kGetRotationOpd, {like_handle}));
+                for (std::uint32_t i = 0; i < 3; ++i) kept_rotation[i] = tox2Read32(base, like + (i * 4));
+                kept_handle = like_handle;
+            }
+            for (std::uint32_t i = 0; i < 3; ++i) rotation[i] = kept_rotation[i];
             if (move.turn_around) {
                 // The second value is the turn about the vertical axis (radians).
                 constexpr float kPi = 3.14159265f;

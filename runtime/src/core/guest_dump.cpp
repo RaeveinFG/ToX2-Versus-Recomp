@@ -572,6 +572,12 @@ std::optional<std::vector<std::uint32_t>> readCharacterWords(std::uint32_t chara
     return words;
 }
 
+std::optional<std::uint32_t> readGuestWord(std::uint32_t address) {
+    GuestMemory& memory = process().memory;
+    if (address % 4u != 0u || !memory.isCommitted(address, 4u)) return std::nullopt;
+    return readGuestId(memory.base() + address);
+}
+
 namespace {
 std::atomic<bool> g_ludger_l1_lock{false};
 }  // namespace

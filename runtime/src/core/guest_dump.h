@@ -106,6 +106,8 @@ std::optional<std::uint32_t> pvpLevelExp(std::uint32_t character, std::uint32_t 
 // or the range leaves the record.
 std::optional<std::vector<std::uint32_t>> readCharacterWords(std::uint32_t character, std::uint32_t offset,
                                                              std::uint32_t count);
+// One big-endian word at a guest address; empty when that memory is not committed.
+std::optional<std::uint32_t> readGuestWord(std::uint32_t address);
 // Balanced Ludger's L1 lock: on from a Local VS pick until a save is loaded. While on, the overlay empties any arte a
 // player assigns to Ludger with L1 held (arte button or right stick).
 void setLudgerL1Lock(bool on);

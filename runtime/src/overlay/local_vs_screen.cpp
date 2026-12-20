@@ -307,11 +307,17 @@ struct PageRow {
 
 // The rules and training pages: a title, a line under it, the rows, a note on the selected row and the controls.
 void drawRowsPage(const char* id, const char* title, const char* subtitle, const std::vector<PageRow>& rows,
-                  std::string_view note, std::string_view enter, std::string_view back, const LocalVsFonts& fonts) {
+                  std::string_view note, std::string_view enter, std::string_view back, const LocalVsFonts& fonts,
+                  bool training = false) {
     constexpr float kRulesWidth = 900.0f;
     constexpr float kGap = 8.0f;
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float scale = std::min(viewport->Size.y / kLayoutHeight, viewport->Size.x / (kRulesWidth + 2.0f * kPadSide));
+    const float rows_height = static_cast<float>(rows.size()) * (rowHeight() + kGap);
+    const float height = kPadTop + kTitleSize * 1.15f + kSubGap + kSubSize * 1.25f + kColumnsGap + rows_height +
+                         kFootGap + kNoteSize * kNoteLine + 12.0f + 2.0f * kControlsSize * kControlsLine + kPadBottom;
+    // A long page (Training's) shrinks to fit the screen height, with a small margin.
+    const float scale = std::min({viewport->Size.y / kLayoutHeight, viewport->Size.x / (kRulesWidth + 2.0f * kPadSide),
+                                  viewport->Size.y * 0.96f / height});
     ImGui::SetNextWindowPos(viewport->Pos);
     ImGui::SetNextWindowSize(viewport->Size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -323,9 +329,6 @@ void drawRowsPage(const char* id, const char* title, const char* subtitle, const
     const Painter p(ImGui::GetWindowDrawList(), fonts, scale);
     ImDrawList* draw = p.draw();
 
-    const float rows_height = static_cast<float>(rows.size()) * (rowHeight() + kGap);
-    const float height = kPadTop + kTitleSize * 1.15f + kSubGap + kSubSize * 1.25f + kColumnsGap + rows_height +
-                         kFootGap + kNoteSize * kNoteLine + 12.0f + 2.0f * kControlsSize * kControlsLine + kPadBottom;
     const ImVec2 from(viewport->Pos.x + (viewport->Size.x - p.px(kRulesWidth)) * 0.5f,
                       viewport->Pos.y + std::max(0.0f, (viewport->Size.y - p.px(height)) * 0.5f));
     const ImVec2 to(from.x + p.px(kRulesWidth), from.y + p.px(height));
@@ -377,8 +380,11 @@ void drawRowsPage(const char* id, const char* title, const char* subtitle, const
     };
     y = p.centred(kControlsSize, left, right, y, kSub, "Either controller. Up/down: row \xc2\xb7 left/right: change",
                   false, kControlsLine);
+    // The Training page sits over a running duel: its buttons pick a row and close the page.
     const std::string buttons =
-            std::format("{}: next \xc2\xb7 {}: leave \xc2\xb7 F6 closes", capitalised(enter), capitalised(back));
+            training ? std::format("{}: pick \xc2\xb7 {}: close", capitalised(enter), capitalised(back))
+                     : std::format("{}: next \xc2\xb7 {}: leave \xc2\xb7 F6 closes", capitalised(enter),
+                                   capitalised(back));
     p.centred(kControlsSize, left, right, y, kSub, buttons.c_str(), false, kControlsLine);
 
     ImGui::End();
@@ -405,7 +411,10 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
     constexpr float kWidth = 1600.0f;
     constexpr float kGap = 8.0f;
     constexpr float kHalfGap = 40.0f;
-    constexpr std::array<const char*, 4> kDirections = {"Neutral", "Up", "Side", "Down"};
+    // The right stick order after Up follows the record's slots and is not confirmed in game yet.
+    constexpr std::array<const char*, 8> kDirections = {
+            "Neutral",         "Up", "Side", "Down", "Right stick Up", "Right stick Left", "Right stick Right",
+            "Right stick Down"};
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float scale = std::min(viewport->Size.y / kLayoutHeight, viewport->Size.x / (kWidth + 2.0f * kPadSide));
     ImGui::SetNextWindowPos(viewport->Pos);
@@ -418,7 +427,7 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
                          ImGuiWindowFlags_NoInputs);
     const Painter p(ImGui::GetWindowDrawList(), fonts, scale);
     ImDrawList* draw = p.draw();
-    constexpr float kRows = 6.0f;  // tabs, four directions, ready
+    constexpr float kRows = 10.0f;  // tabs, four directions, four shortcuts, ready
     const float height = kPadTop + kTitleSize * 1.15f + kSubGap + kSubSize * 1.25f + kColumnsGap + kRowSize * 1.6f +
                          kRows * (rowHeight() + kGap) + kFootGap + 2.0f * kControlsSize * kControlsLine + kPadBottom;
     const ImVec2 from(viewport->Pos.x + (viewport->Size.x - p.px(kWidth)) * 0.5f,
@@ -462,7 +471,7 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
             }
         }
         row_y += p.px(rowHeight() + kGap);
-        for (int slot = 0; slot < 4; ++slot) {
+        for (int slot = 0; slot < static_cast<int>(kDirections.size()); ++slot) {
             const bool lit = !half.ready && half.row == first_slot_row + slot;
             const ImVec2 a(x0, row_y);
             const ImVec2 b(x1, row_y + p.px(rowHeight()));
@@ -492,8 +501,8 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
     };
     y = p.centred(
             kControlsSize, left, right, y, kSub,
-            "Up/down: row \xc2\xb7 left/right: change \xc2\xb7 L2/R2: loadout (kept for next time) \xc2\xb7 L1/R1: Ludger's weapon "
-            "(in battle L1 + R1 swaps weapons, and his artes with them)",
+            "Up/down: row \xc2\xb7 left/right: change \xc2\xb7 L2/R2: loadout (kept for next time) \xc2\xb7 L1/R1: tab (Ludger: "
+            "his weapons, swapped in battle with L1 + R1)",
             false, kControlsLine);
     const std::string buttons = std::format("{}: ready \xc2\xb7 {}: not ready, or back to the fighters",
                                             capitalised(enter), capitalised(back));
@@ -501,6 +510,16 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
+}
+
+void drawTrainingMenu(const std::vector<std::pair<std::string, std::string>>& rows, int row, std::string_view enter,
+                      std::string_view back, const LocalVsFonts& fonts) {
+    std::vector<PageRow> page;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        page.push_back(PageRow{.label = rows[i].first, .value = rows[i].second, .lit = static_cast<int>(i) == row});
+    }
+    drawRowsPage("##trainingmenu", "TRAINING", "The fighters wait while this page is open.", page,
+                 "Changes apply at once. Hold Select again or press back to close.", enter, back, fonts, true);
 }
 
 void drawRoundsPrompt(int row, std::string_view enter, std::string_view back, const LocalVsFonts& fonts) {

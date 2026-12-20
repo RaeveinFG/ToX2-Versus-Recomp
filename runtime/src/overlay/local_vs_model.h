@@ -205,8 +205,8 @@ private:
 };
 
 // What the training opponent does: stands still, holds guard, or is played by the game's own battle AI.
-enum class TrainingBehaviour : std::uint8_t { Stand, Guard, Cpu };
-inline constexpr std::size_t kTrainingBehaviourCount = 3;
+enum class TrainingBehaviour : std::uint8_t { Stand, Cpu, RunAway, Human };
+inline constexpr std::size_t kTrainingBehaviourCount = 4;
 std::string_view trainingBehaviourName(TrainingBehaviour behaviour);
 
 // Who gets HP back during training: the opponent only (it never goes down), both players, or nobody (a KO is a KO

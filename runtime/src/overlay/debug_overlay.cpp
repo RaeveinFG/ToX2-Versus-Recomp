@@ -23,6 +23,7 @@
 #include "imgui_impl_vulkan.h"
 #include "overlay/imgui_context.h"
 #include "overlay/overlay_panels.h"
+#include "pvp_menu/pvp_menu.h"
 #include "overlay/local_vs_screen.h"
 #include "overlay/start_screen.h"
 #include "hle/hle.h"
@@ -73,7 +74,7 @@ void drawTrainingLine(std::string_view behaviour, bool lit) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float u = viewport->Size.y / 900.0f;  // the top bar's unit
     const std::string text = std::format(
-            "Opponent: {}   \xc2\xb7   F2: training settings   \xc2\xb7   F7 or touchpad: reset   \xc2\xb7   F8: artes",
+            "Opponent: {}   \xc2\xb7   Hold Select or F2: training settings   \xc2\xb7   F7 or touchpad: reset   \xc2\xb7   F8: artes",
             behaviour);
     ImFont* font = ImGui::GetFont();
     const float size = 19.0f * u;
@@ -87,6 +88,35 @@ void drawTrainingLine(std::string_view behaviour, bool lit) {
                         8.0f * u);
     draw->AddText(font, size, at, lit ? IM_COL32(0xfd, 0xe6, 0x8a, 0xff) : IM_COL32(0xe0, 0xf2, 0xfe, 0xff),
                   text.c_str());
+}
+
+// The training line's opponent: who controls it, and for the dummy its stance, guard and air tech when not the
+// defaults.
+std::string trainingOpponentText(TrainingBehaviour behaviour) {
+    std::string text(trainingBehaviourName(behaviour));
+    if (behaviour != TrainingBehaviour::Stand) return text;
+    if (trainingStance() == kTrainingStanceJump) text += " \xc2\xb7 Jump";
+    if (trainingGuard() == kTrainingGuardAlways) text += " \xc2\xb7 Guard";
+    if (trainingGuard() == kTrainingGuardAfterHit) text += " \xc2\xb7 Guard after hit";
+    if (trainingDodge() == kTrainingDodgeAfterHit) text += " \xc2\xb7 Dodge after hit";
+    if (trainingDodge() == kTrainingDodgeAfterGuard) text += " \xc2\xb7 Dodge after guard";
+    if (trainingAirTech()) text += " \xc2\xb7 Air Tech";
+    return text;
+}
+
+// A warning in orange, centred at height y on the 900-unit layout.
+void drawTrainingWarning(std::string_view text, float y) {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float u = viewport->Size.y / 900.0f;
+    ImFont* font = ImGui::GetFont();
+    const float size = 19.0f * u;
+    const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.data(), text.data() + text.size());
+    const ImVec2 at(viewport->Pos.x + (viewport->Size.x - extent.x) * 0.5f, viewport->Pos.y + y * u - extent.y * 0.5f);
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    const float pad = 10.0f * u;
+    draw->AddRectFilled(ImVec2(at.x - pad, at.y - pad * 0.5f),
+                        ImVec2(at.x + extent.x + pad, at.y + extent.y + pad * 0.5f), IM_COL32(40, 8, 8, 210), 8.0f * u);
+    draw->AddText(font, size, at, IM_COL32(0xfb, 0x92, 0x3c, 0xff), text.data(), text.data() + text.size());
 }
 
 // Training sets never end: nobody reaches this many round wins.
@@ -156,7 +186,14 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
         return route;
     }
     if (key && key->scan_code == kPvpWindowToggleScanCode) {
-        if (key->down && !key->repeat) setPvpVisible(!pvpVisible());
+        if (key->down && !key->repeat) {
+            // In a Training duel F2 opens the Training page, as holding Select does (RaeveinFG, 2026-12-20).
+            if (versusMode() && pvpLocalVsDuel() && pvpTraining()) {
+                requestTrainingMenu();
+            } else {
+                setPvpVisible(!pvpVisible());
+            }
+        }
         route.withhold_key = true;
         return route;
     }
@@ -344,6 +381,8 @@ const char* DebugOverlay::setUpContext() {
     local_vs_fonts_.regular = addEmbeddedFont(kFontInterRegular, std::round(kLocalVsFontPixels * scale));
     local_vs_fonts_.bold = addEmbeddedFont(kFontInterSemiBold, std::round(kLocalVsFontPixels * scale));
     local_vs_fonts_.title = addEmbeddedFont(kFontCinzelBold, std::round(kLocalVsFontPixels * scale));
+    setVersusTitleFont(local_vs_fonts_.title);
+    pvp::g_background_hook = &drawDuelWindowFrame;
     if (overlay_platform::usesPointCoordinates()) {
         // Layout stays in points; the atlas is rasterised at the framebuffer's pixel density.
         io.FontGlobalScale = 1.0f / scale;
@@ -824,7 +863,8 @@ constexpr const char* kArteLoadoutFile = "localvs-artes.txt";
 void DebugOverlay::readArteLoadouts() {
     if (arte_loadouts_read_) return;
     arte_loadouts_read_ = true;
-    // Lines: "loadout <player> <character> <loadout> <12 hex attack numbers: 3 sets of 4>" and
+    // Lines: "loadout8 <player> <character> <loadout> <24 hex attack numbers: 3 sets of 8, the arte button then the
+    // right stick>", the older "loadout ..." with 3 sets of 4 (arte button only), and
     // "last <player> <character> <loadout>".
     std::ifstream file(kArteLoadoutFile);
     std::string line_text;
@@ -840,16 +880,18 @@ void DebugOverlay::readArteLoadouts() {
             arte_last_loadout_[{player, character}] = std::clamp(loadout, 0, 2);
             continue;
         }
+        if (kind != "loadout" && kind != "loadout8") continue;
+        const std::size_t per_set = kind == "loadout8" ? kArteSlots : 4u;
         ArteSets sets{};
         for (auto& set : sets) {
-            for (auto& slot : set) {
+            for (std::size_t i = 0; i < per_set; ++i) {
                 unsigned value = 0;
                 line >> std::hex >> value;
-                slot = static_cast<std::uint16_t>(value);
+                set[i] = static_cast<std::uint16_t>(value);
             }
         }
         if (!line) continue;
-        if (kind == "loadout") arte_loadouts_[{player, character, std::clamp(loadout, 0, 2)}] = sets;
+        arte_loadouts_[{player, character, std::clamp(loadout, 0, 2)}] = sets;
     }
 }
 
@@ -857,7 +899,7 @@ void DebugOverlay::saveArteLoadouts() const {
     std::ofstream file(kArteLoadoutFile, std::ios::trunc);
     file << "# Local VS arte loadouts, written by the game.\n";
     for (const auto& [key, sets] : arte_loadouts_) {
-        file << std::format("loadout {} {} {}", std::get<0>(key), std::get<1>(key), std::get<2>(key));
+        file << std::format("loadout8 {} {} {}", std::get<0>(key), std::get<1>(key), std::get<2>(key));
         for (const auto& set : sets) {
             for (const std::uint16_t slot : set) file << std::format(" {:x}", slot);
         }
@@ -868,6 +910,14 @@ void DebugOverlay::saveArteLoadouts() const {
     }
 }
 
+// A set's right stick shortcuts, relative to its neutral slot: the type words, then the arte ids (Up first).
+constexpr std::uint32_t kStickTypes = 0x20;
+constexpr std::uint32_t kStickIds = 0x40;
+constexpr std::uint32_t kStickArte = 9;
+// The L1 artes (L1 + arte button, L1 + right stick) follow each group of four: the same layout 0x10 further on.
+// L1 + arte button confirmed in game (RaeveinFG, 2026-12-20); L1 + right stick not checked yet.
+constexpr std::uint32_t kL1Offset = 0x10;
+
 bool DebugOverlay::openArteSelect(const LocalVsModel& model) {
     pollArteCatalog();
     if (!arte_catalog_) return false;
@@ -875,13 +925,24 @@ bool DebugOverlay::openArteSelect(const LocalVsModel& model) {
     for (int player = 0; player < 2; ++player) {
         ArtePick& pick = picks[static_cast<std::size_t>(player)];
         pick.character = model.pick(player).character;
-        // Each set starts from what the record holds now: the active set, or Ludger's set for each weapon.
-        for (std::size_t set = 0; set < (pick.character == kLudger ? kLudgerWeaponCount : 1u); ++set) {
-            const std::uint32_t offset =
-                    pick.character == kLudger ? ludgerArteSet(static_cast<LudgerWeapon>(set)) + 4 : kActiveArteSet + 4;
+        // Each set starts from what the record holds now: Ludger's set for each weapon, or for everyone else the
+        // active set and its L1 half (kL1Offset on).
+        for (std::size_t set = 0; set < (pick.character == kLudger ? kLudgerWeaponCount : 2u); ++set) {
+            const std::uint32_t offset = pick.character == kLudger
+                                                 ? ludgerArteSet(static_cast<LudgerWeapon>(set)) + 4
+                                                 : kActiveArteSet + 4 + static_cast<std::uint32_t>(set) * kL1Offset;
             if (const auto words = readCharacterWords(pick.character, offset, 4)) {
                 for (std::size_t i = 0; i < 4 && i < words->size(); ++i) {
                     pick.slots[set][i] = static_cast<std::uint16_t>((*words)[i]);
+                }
+            }
+            // The right stick shortcuts: a type word each (9 = arte) at +0x20, the id at +0x40; other types
+            // (items) show as empty.
+            const auto types = readCharacterWords(pick.character, offset + kStickTypes, 4);
+            const auto ids = readCharacterWords(pick.character, offset + kStickIds, 4);
+            if (types && ids) {
+                for (std::size_t i = 0; i < 4 && i < types->size() && i < ids->size(); ++i) {
+                    pick.slots[set][4 + i] = (*types)[i] == kStickArte ? static_cast<std::uint16_t>((*ids)[i]) : 0;
                 }
             }
         }
@@ -914,7 +975,9 @@ bool DebugOverlay::updateArteSelect() {
         if (training_ && port == 1) continue;  // the Training opponent's half is not picked
         ArtePick& pick = (*arte_select_)[port];
         const bool ludger = pick.character == kLudger;
-        const int first_slot = ludger ? 1 : 0;
+        // Tabs: Ludger's three weapons; everyone else the plain artes and the L1 artes (16 in all).
+        const int tabs = ludger ? 3 : 2;
+        const int first_slot = 1;
         // L1/R1: Ludger's weapon tab. L2/R2: the loadout (the open one is kept, the next one opens as saved).
         {
             const PadPortState pad = pollHostPad(port);
@@ -925,7 +988,9 @@ bool DebugOverlay::updateArteSelect() {
                                                          ((buttons & padButtonBit(PadButton::R2)) != 0 ? 8 : 0));
             const std::uint16_t pressed = pick.shoulders == 0xffff ? 0 : held & ~pick.shoulders;
             pick.shoulders = held;
-            if (!pick.ready && ludger && (pressed & 3) != 0) pick.tab = (pick.tab + ((pressed & 2) != 0 ? 1 : 2)) % 3;
+            if (!pick.ready && (pressed & 3) != 0) {
+                pick.tab = (pick.tab + ((pressed & 2) != 0 ? 1 : tabs - 1)) % tabs;
+            }
             if (!pick.ready && (pressed & 12) != 0) {
                 arte_loadouts_[{static_cast<int>(port), pick.character, pick.loadout}] = pick.slots;
                 pick.loadout = (pick.loadout + ((pressed & 8) != 0 ? 1 : 2)) % 3;
@@ -943,17 +1008,16 @@ bool DebugOverlay::updateArteSelect() {
             if (action == SelectAction::Up) {
                 pick.row = std::max(0, pick.row - 1);
             } else if (action == SelectAction::Down) {
-                pick.row = std::min(first_slot + 3, pick.row + 1);
+                pick.row = std::min(first_slot + static_cast<int>(kArteSlots) - 1, pick.row + 1);
             } else if (action == SelectAction::Left || action == SelectAction::Right) {
                 const int step = action == SelectAction::Right ? 1 : -1;
-                if (ludger && pick.row == 0) {
-                    pick.tab = (pick.tab + step + 3) % 3;
+                if (pick.row == 0) {
+                    pick.tab = (pick.tab + step + tabs) % tabs;
                     continue;
                 }
                 // The choices: none, then the character's artes (Ludger: the open tab's weapon).
                 const std::vector<const ArteInfo*> list = artesFor(*arte_catalog_, pick.character, pick.tab);
-                std::uint16_t& slot =
-                        pick.slots[ludger ? static_cast<std::size_t>(pick.tab) : 0][pick.row - first_slot];
+                std::uint16_t& slot = pick.slots[static_cast<std::size_t>(pick.tab)][pick.row - first_slot];
                 const auto at = std::find_if(list.begin(), list.end(),
                                              [&](const ArteInfo* arte) { return arte->attack == slot; });
                 const int count = static_cast<int>(list.size()) + 1;
@@ -990,12 +1054,13 @@ bool DebugOverlay::updateArteSelect() {
         const ArtePick& pick = (*arte_select_)[player];
         ArteSelectHalf& half = halves[player];
         half.fighter = std::format("{}  \xc2\xb7  Loadout {}", characterName(pick.character), pick.loadout + 1);
-        if (pick.character == kLudger) half.tabs = {"Dual Swords", "Hammer", "Guns"};
+        half.tabs = pick.character == kLudger ? std::vector<std::string>{"Dual Swords", "Hammer", "Guns"}
+                                              : std::vector<std::string>{"Artes", "L1 Artes"};
         half.tab = pick.tab;
         half.row = pick.row;
         half.ready = pick.ready;
-        const auto& set = pick.slots[pick.character == kLudger ? static_cast<std::size_t>(pick.tab) : 0];
-        for (std::size_t i = 0; i < 4; ++i) {
+        const auto& set = pick.slots[static_cast<std::size_t>(pick.tab)];
+        for (std::size_t i = 0; i < kArteSlots; ++i) {
             if (const ArteInfo* arte = findArte(*arte_catalog_, pick.character, set[i])) {
                 half.slots[i] = arte->name;
                 half.tp[i] = arte->tp;
@@ -1014,19 +1079,217 @@ void DebugOverlay::writeChosenArtes() {
     for (std::size_t player = 0; player < 2; ++player) {
         const ArtePick& pick = (*artes_chosen_)[player];
         std::vector<std::pair<std::uint32_t, std::uint32_t>> fields;
+        const auto addSet = [&](std::uint32_t base, const std::array<std::uint16_t, kArteSlots>& slots) {
+            for (std::uint32_t i = 0; i < 4; ++i) fields.emplace_back(base + 4 * i, slots[i]);
+            // A shortcut with an arte gets type 9; an emptied one that held an arte is cleared, and one that holds
+            // something else (an item) is left as it is.
+            const auto types = readCharacterWords(pick.character, base + kStickTypes, 4);
+            for (std::uint32_t i = 0; i < 4; ++i) {
+                const std::uint16_t arte = slots[4 + i];
+                const bool held_arte = types && i < types->size() && (*types)[i] == kStickArte;
+                if (arte != 0) {
+                    fields.emplace_back(base + kStickTypes + 4 * i, kStickArte);
+                    fields.emplace_back(base + kStickIds + 4 * i, arte);
+                } else if (held_arte) {
+                    fields.emplace_back(base + kStickTypes + 4 * i, 0u);
+                    fields.emplace_back(base + kStickIds + 4 * i, 0u);
+                }
+            }
+        };
         if (pick.character == kLudger) {
             for (std::size_t set = 0; set < kLudgerWeaponCount; ++set) {
-                const std::uint32_t base = ludgerArteSet(static_cast<LudgerWeapon>(set)) + 4;
-                for (std::uint32_t i = 0; i < 4; ++i) fields.emplace_back(base + 4 * i, pick.slots[set][i]);
+                addSet(ludgerArteSet(static_cast<LudgerWeapon>(set)) + 4, pick.slots[set]);
             }
         }
-        // The active set: what the weapon in hand uses (Ludger starts with his dual swords).
-        for (std::uint32_t i = 0; i < 4; ++i) fields.emplace_back(kActiveArteSet + 4 + 4 * i, pick.slots[0][i]);
+        // The active set: what the weapon in hand uses (Ludger starts with his dual swords). Everyone else also has
+        // the L1 set (Balanced Ludger fights without L1 artes).
+        addSet(kActiveArteSet + 4, pick.slots[0]);
+        if (pick.character != kLudger) addSet(kActiveArteSet + 4 + kL1Offset, pick.slots[1]);
         const bool ok = writeCharacterFields(pick.character, fields, false);
         logInfo("LOCALVS: P{} artes {}: {:#x} {:#x} {:#x} {:#x}", player + 1, ok ? "set" : "NOT set", pick.slots[0][0],
                 pick.slots[0][1], pick.slots[0][2], pick.slots[0][3]);
     }
     artes_chosen_.reset();
+}
+
+void DebugOverlay::updateTrainingMenu() {
+    // Whichever way the page closes this call, the opponent picked on it takes over then.
+    struct ApplyOnClose {
+        DebugOverlay& self;
+        bool was_open;
+        ~ApplyOnClose() {
+            if (was_open && !self.training_menu_ && pvpTrainingBehaviour() != self.training_menu_behaviour_) {
+                setPvpTrainingBehaviour(self.training_menu_behaviour_);
+            }
+        }
+    } apply_on_close{*this, training_menu_.has_value()};
+    const bool asked = takeTrainingMenuRequest();
+    const bool can_open = training_duel_ && versus_duel_ && pvpInBattle() && rematch_open_ == false;
+    if (training_menu_ && (!can_open || asked)) {
+        // Closed by a second hold, or the duel ended under it.
+        training_menu_.reset();
+        if (!round_holds_pad_) setPadHeldByOverlay(false);
+        logInfo("TRAINING: settings page closed");
+        return;
+    }
+    if (!training_menu_) {
+        if (!asked || !can_open) return;
+        training_menu_ = 0;
+        training_menu_behaviour_ = pvpTrainingBehaviour();
+        local_vs_inputs_ = {};
+        setPadHeldByOverlay(true);  // the fighters stand still while the page is up
+        logInfo("TRAINING: settings page open (Select held)");
+    }
+    constexpr std::array<const char*, 4> kControlNames = {"Dummy", "CPU", "Run away (WIP)", "Player 2"};
+    constexpr std::array<const char*, 2> kStanceNames = {"Stand", "Jump"};
+    constexpr std::array<const char*, 3> kGuardNames = {"Off", "Always", "After first hit"};
+    constexpr std::array<const char*, 3> kDodgeNames = {"Off", "After first hit", "After guard"};
+    constexpr std::array<std::uint32_t, 3> kDodgeCounts = {1, 2, 3};
+    constexpr std::array<const char*, 3> kRecoverNames = {"Opponent", "Both", "Off"};
+    const auto onOff = [](bool on) { return std::string(on ? "On" : "Off"); };
+    const auto indexOf = [](const auto& list, std::uint32_t value) {
+        const auto at = std::find(list.begin(), list.end(), value);
+        return at == list.end() ? 0 : static_cast<int>(at - list.begin());
+    };
+    enum Row {
+        Control,
+        Stance,
+        Guard,
+        Dodge,
+        DodgeCount,
+        AirTech,
+        Recover,
+        EvenStats,
+        P1Hp,
+        P2Hp,
+        Damage,
+        MaxTp,
+        InfiniteTp,
+        AcRefill,
+        MaxAc,
+        Reset,
+        Artes,
+        Close,
+        RowCount
+    };
+    const std::array<SelectSample, 2> samples = sampleSelectPads();
+    for (std::uint32_t port = 0; port < 2 && training_menu_; ++port) {
+        for (const SelectAction action : local_vs_inputs_[port].update(samples[port], SelectInput::Clock::now())) {
+            int& row = *training_menu_;
+            if (action == SelectAction::Up) {
+                row = (row + RowCount - 1) % RowCount;
+            } else if (action == SelectAction::Down) {
+                row = (row + 1) % RowCount;
+            } else if (action == SelectAction::Left || action == SelectAction::Right) {
+                const int step = action == SelectAction::Right ? 1 : -1;
+                const auto cycle = [step](int index, std::size_t count) {
+                    return static_cast<std::size_t>((index + step + static_cast<int>(count)) % static_cast<int>(count));
+                };
+                switch (row) {
+                    case Control:
+                        training_menu_behaviour_ = static_cast<std::uint32_t>(
+                                cycle(static_cast<int>(std::min<std::uint32_t>(training_menu_behaviour_, 3)), 4));
+                        break;
+                    case Stance:
+                        setTrainingStance(static_cast<std::uint32_t>(
+                                cycle(static_cast<int>(std::min<std::uint32_t>(trainingStance(), 1)), 2)));
+                        break;
+                    case Dodge:
+                        setTrainingDodge(static_cast<std::uint32_t>(
+                                cycle(static_cast<int>(std::min<std::uint32_t>(trainingDodge(), 2)), 3)));
+                        break;
+                    case DodgeCount:
+                        setTrainingDodgeCount(
+                                kDodgeCounts[cycle(indexOf(kDodgeCounts, trainingDodgeCount()), kDodgeCounts.size())]);
+                        break;
+                    case Guard:
+                        setTrainingGuard(static_cast<std::uint32_t>(
+                                cycle(static_cast<int>(std::min<std::uint32_t>(trainingGuard(), 2)), 3)));
+                        break;
+                    case AirTech: setTrainingAirTech(!trainingAirTech()); break;
+                    case Recover:
+                        setPvpTrainingRecover(static_cast<std::uint32_t>(
+                                cycle(static_cast<int>(std::min<std::uint32_t>(pvpTrainingRecover(), 2)), 3)));
+                        break;
+                    case EvenStats: setPvpEvenStats(!pvpEvenStats()); break;
+                    case P1Hp:
+                    case P2Hp: {
+                        const int player = row == P1Hp ? 0 : 1;
+                        setTrainingHpLimit(player,
+                                           kLocalVsHpLimits[cycle(indexOf(kLocalVsHpLimits, trainingHpLimit(player)),
+                                                                  kLocalVsHpLimits.size())]);
+                        break;
+                    }
+                    case Damage:
+                        setPvpDamagePercent(kLocalVsDamagePercents[cycle(
+                                indexOf(kLocalVsDamagePercents, pvpDamagePercent()), kLocalVsDamagePercents.size())]);
+                        break;
+                    case InfiniteTp: setPvpInfiniteTp(!pvpInfiniteTp()); break;
+                    case MaxAc: {
+                        // The AC choices, then "Save": no AC rule, the fighters' own AC (the AC Limit switch off).
+                        const int count = static_cast<int>(kTrainingMaxAcChoices.size()) + 1;
+                        const int at = pvpAcLimit() ? indexOf(kTrainingMaxAcChoices, trainingMaxAc()) : count - 1;
+                        const auto next = static_cast<std::size_t>((at + step + count) % count);
+                        setPvpAcLimit(next < kTrainingMaxAcChoices.size());
+                        if (next < kTrainingMaxAcChoices.size()) setTrainingMaxAc(kTrainingMaxAcChoices[next]);
+                        break;
+                    }
+                    case AcRefill: setTrainingInstantAc(!trainingInstantAc()); break;
+                    case MaxTp:
+                        setTrainingMaxTp(kTrainingMaxTpChoices[cycle(indexOf(kTrainingMaxTpChoices, trainingMaxTp()),
+                                                                     kTrainingMaxTpChoices.size())]);
+                        break;
+                    default: break;
+                }
+            } else if (action == SelectAction::Accept && row == Reset) {
+                requestPvpPlaceBoth();
+                requestPvpRoundReset();
+                logInfo("TRAINING: settings page -> both back at their starts");
+            } else if (action == SelectAction::Accept && row == Artes) {
+                // The battle menu's artes page for player 1, as F8; this page closes for it.
+                training_menu_.reset();
+                if (!round_holds_pad_) setPadHeldByOverlay(false);
+                requestPvpTrainingArtesMenu();
+                logInfo("TRAINING: settings page -> artes menu");
+                return;
+            } else if (action == SelectAction::Back || (action == SelectAction::Accept && row == Close)) {
+                training_menu_.reset();
+                if (!round_holds_pad_) setPadHeldByOverlay(false);
+                logInfo("TRAINING: settings page closed");
+                return;
+            }
+        }
+    }
+    if (!training_menu_) return;
+    const std::uint32_t max_ac = trainingMaxAc();
+    // The dummy's rows do nothing while the CPU or player 2 controls the opponent.
+    const bool dummy = training_menu_behaviour_ == kTrainingStand;
+    const auto dummyOnly = [dummy](std::string value) { return dummy ? value : value + " (Dummy only)"; };
+    const auto hpText = [](std::uint32_t limit) { return limit == 0 ? std::string("Full") : std::to_string(limit); };
+    const std::vector<std::pair<std::string, std::string>> rows = {
+            {"Control", kControlNames[std::min<std::uint32_t>(training_menu_behaviour_, 3)]},
+            {"Stance", dummyOnly(kStanceNames[std::min<std::uint32_t>(trainingStance(), 1)])},
+            {"Guard", dummyOnly(kGuardNames[std::min<std::uint32_t>(trainingGuard(), 2)])},
+            {"Dodge", dummyOnly(kDodgeNames[std::min<std::uint32_t>(trainingDodge(), 2)])},
+            {"Dodge Count", dummyOnly(std::to_string(trainingDodgeCount()))},
+            {"Air Tech", dummyOnly(onOff(trainingAirTech()))},
+            {"Recover HP", kRecoverNames[std::min<std::uint32_t>(pvpTrainingRecover(), 2)]},
+            {"Even Stats", onOff(pvpEvenStats())},
+            {"P1 HP", hpText(trainingHpLimit(0))},
+            {"P2 HP", hpText(trainingHpLimit(1))},
+            {"Damage", std::format("{}%", pvpDamagePercent())},
+            {"Max TP", std::to_string(trainingMaxTp())},
+            {"Infinite TP", onOff(pvpInfiniteTp())},
+            {"AC Refill", trainingInstantAc() ? std::string("Instant") : std::string("Standard")},
+            {"Max AC", !pvpAcLimit() ? std::string("Save's own")
+                       : max_ac == 0 ? std::string("Infinite")
+                                     : std::to_string(max_ac)},
+            {"Reset positions", ""},
+            {"Artes", ""},
+            {"Close", ""},
+    };
+    const DialogButtons buttons = dialogButtons();
+    drawTrainingMenu(rows, *training_menu_, padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_);
 }
 
 bool DebugOverlay::updateRoundsPrompt() {
@@ -1148,6 +1411,63 @@ bool DebugOverlay::updateTrainingSetup() {
     return true;
 }
 
+void DebugOverlay::checkTrainingShortcuts() {
+    // The game's battle menu lets a shortcut make an ally use their arte (RaeveinFG, 2026-12-20). A duel has no
+    // ally, so such a slot does nothing; tell the player. Ludger's sets are per weapon and written only by the arte
+    // page, so only the active set is read. Type words other than 0 and 9 (an arte of one's own) count as foreign;
+    // every change is logged with its words so the ally encoding can be confirmed.
+    const auto now = std::chrono::steady_clock::now();
+    if (now - training_shortcut_checked_ < std::chrono::milliseconds(500)) return;
+    training_shortcut_checked_ = now;
+    constexpr std::array<const char*, 4> kStick = {"Up", "Left", "Right", "Down"};
+    std::array<std::uint32_t, 16> words{};
+    std::optional<std::string> warning;
+    for (std::uint32_t half = 0; half < 2; ++half) {
+        const std::uint32_t base = kActiveArteSet + 4 + half * kL1Offset;
+        const auto types = readCharacterWords(training_p1_character_, base + kStickTypes, 4);
+        const auto ids = readCharacterWords(training_p1_character_, base + kStickIds, 4);
+        if (!types || !ids) return;
+        for (std::size_t i = 0; i < 4 && i < types->size() && i < ids->size(); ++i) {
+            words[half * 8 + i] = (*types)[i];
+            words[half * 8 + 4 + i] = (*ids)[i];
+            if (!warning && (*types)[i] != 0u && (*types)[i] != kStickArte) {
+                warning = std::format("{}Right stick {} is set to an ally's arte: it does nothing in a duel",
+                                      half == 1 ? "L1 + " : "", kStick[i]);
+            }
+        }
+    }
+    if (words != training_shortcut_words_) {
+        training_shortcut_words_ = words;
+        logInfo("TRAINING: shortcuts types {:x} {:x} {:x} {:x} ids {:x} {:x} {:x} {:x} / L1 types {:x} {:x} {:x} {:x} "
+                "ids {:x} {:x} {:x} {:x}",
+                words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7], words[8], words[9],
+                words[10], words[11], words[12], words[13], words[14], words[15]);
+    }
+    training_shortcut_warning_ = std::move(warning);
+}
+
+void DebugOverlay::applyTrainingStrategy(bool run_away) {
+    // Run away: the opponent's third Strategy category (record +0x4680; +0x4678 holds eight, one per category) set
+    // to "Be Careful" (18: keep your distance below 75% HP; snapshot diff, RaeveinFG, 2026-12-20). The player's own
+    // choice is put back when the option changes or the duel ends, so the save keeps it.
+    constexpr std::uint32_t kStrategyDistance = 0x4680;
+    constexpr std::uint32_t kBeCareful = 18;
+    if (run_away && !training_strategy_saved_) {
+        const auto words = readCharacterWords(training_p2_character_, kStrategyDistance, 1);
+        if (!words || words->empty()) return;
+        training_strategy_saved_ = (*words)[0];
+        const std::array<std::pair<std::uint32_t, std::uint32_t>, 1> fields{{{kStrategyDistance, kBeCareful}}};
+        writeCharacterFields(training_p2_character_, fields, false);
+        logInfo("TRAINING: run away, Strategy {} -> {}", *training_strategy_saved_, kBeCareful);
+    } else if (!run_away && training_strategy_saved_) {
+        const std::array<std::pair<std::uint32_t, std::uint32_t>, 1> fields{
+                {{kStrategyDistance, *training_strategy_saved_}}};
+        writeCharacterFields(training_p2_character_, fields, false);
+        logInfo("TRAINING: Strategy back to {}", *training_strategy_saved_);
+        training_strategy_saved_.reset();
+    }
+}
+
 void DebugOverlay::updateTrainingInput() {
     // F7 or the pad's touchpad click.
     const bool reset = training_reset_.exchange(false, std::memory_order_relaxed) | takePvpTrainingReset();
@@ -1186,6 +1506,7 @@ void DebugOverlay::updateTrainingInput() {
             training_artes_started_.reset();
         }
     }
+    checkTrainingShortcuts();
     if (reset) {
         // The rematch's move: player 2 at the arena enemy's start, player 1 at their own, facing each other; the
         // round reset revives and refills both.
@@ -1198,9 +1519,11 @@ void DebugOverlay::updateTrainingInput() {
     if (const auto wanted = static_cast<TrainingBehaviour>(pvpTrainingBehaviour()); wanted != training_behaviour_) {
         training_behaviour_ = wanted;
         setPadScriptOn(1, 0, 0);
+        setPadScriptStick(1, std::nullopt);
         training_switched_at_ = std::chrono::steady_clock::now();
         logInfo("TRAINING: opponent -> {}", trainingBehaviourName(training_behaviour_));
     }
+    applyTrainingStrategy(versus_duel_ && training_behaviour_ == TrainingBehaviour::RunAway);
     if (!versus_duel_) {
         training_duel_ = false;
         training_ = false;
@@ -1210,14 +1533,68 @@ void DebugOverlay::updateTrainingInput() {
         }  // the Local VS key opens Local VS again, not training
         setPvpTraining(false, kTrainingStand);
         setPadScriptOn(1, 0, 0);
+        setPadScriptStick(1, std::nullopt);
         logInfo("TRAINING: duel over, player 2's port given back");
         return;
     }
-    switch (training_behaviour_) {
-        case TrainingBehaviour::Stand: setPadScriptHeld(1, 0, 0); break;
-        case TrainingBehaviour::Guard: setPadScriptHeld(1, 0, kTrainingGuardButton); break;
-        case TrainingBehaviour::Cpu: break;  // controller index 3: the game's AI plays the opponent
+    // After a hit: Guard after hit holds guard for kGuardHold after the last hit that cost HP. Blocked hits cost
+    // none, so they do not extend it; 1 s dropped guard in a blocked string, 2.5 s was too long (RaeveinFG,
+    // 2026-12-20). Air Tech taps guard while the opponent is off the ground (guard in the air is the game's air
+    // recovery; the game decides whether the launch can be teched), so a combo that leaves a window shows as a tech.
+    constexpr std::int64_t kGuardHold = 1500;
+    constexpr std::int64_t kTechWindow = 6000;  // a long launch can keep the dummy up for seconds
+    const std::int64_t now_ms = trainingClockMs();
+    const std::int64_t since_hit = trainingDummyHitMs() == 0 ? kTechWindow : now_ms - trainingDummyHitMs();
+    const bool teching = trainingAirTech() && trainingDummyAirborne() && since_hit < kTechWindow;
+    if (training_behaviour_ == TrainingBehaviour::Stand) {
+        const std::uint32_t guard_mode = trainingGuard();
+        bool guard =
+                guard_mode == kTrainingGuardAlways || (guard_mode == kTrainingGuardAfterHit && since_hit < kGuardHold);
+        // Jump: guard + left stick up (the game's jump) for 200 ms every 1.5 s, not while being hit. Not the d-pad:
+        // d-pad Up is the link button, and it linked the dummy to player 1 under the partner AI (2026-12-20).
+        const bool jump = trainingStance() == kTrainingStanceJump && since_hit >= kGuardHold && now_ms % 1500 < 200;
+        if (jump) guard = true;
+        if (teching) guard = (now_ms / 34) % 2 == 0;  // pressed 34 ms, released 34 ms (about two frames each)
+        std::optional<std::pair<std::uint8_t, std::uint8_t>> stick;
+        if (jump && !teching) stick = std::pair<std::uint8_t, std::uint8_t>{0x80, 0x00};
+        // Dodge: guard + a flick away from player 1 is the game's backstep. Away is told from world x, the line the
+        // duel starts the fighters on.
+        constexpr bool kAwayRight = false;  // world +x away = stick left (checked in game, 2026-12-20)
+        // Dodge: hit stun (After first hit) or a block (After guard) arms it for the Dodge Count backsteps. A flick is
+        // sent while armed and the dummy can act (standing, guarding, or just out of a backstep); it counts once the
+        // backstep state shows, and the next waits for that backstep to end. 0.8 s without one gives up.
+        const std::uint32_t action = trainingDummyAction();
+        const bool trigger = (trainingDodge() == kTrainingDodgeAfterHit && action == kDummyHitStun) ||
+                             (trainingDodge() == kTrainingDodgeAfterGuard && action == kDummyBlocking);
+        if (trigger) {
+            dodges_left_ = static_cast<int>(trainingDodgeCount());
+            dodge_armed_at_ = now_ms;
+            dodge_stepping_ = false;
+        } else if (dodges_left_ > 0) {
+            if (action == kDummyBackstep) {
+                if (!dodge_stepping_) --dodges_left_;
+                dodge_stepping_ = true;
+                dodge_armed_at_ = now_ms;
+            } else {
+                dodge_stepping_ = false;
+                const bool can_act = action == kDummyStanding || action == kDummyGuarding || action == kDummyAfterStep;
+                if (now_ms - dodge_armed_at_ > 800) {
+                    dodges_left_ = 0;
+                } else if (can_act && !trainingDummyAirborne() && !teching) {
+                    // A flick: the game backsteps on the stick going from centre to away with guard held, not on
+                    // a held direction, so 50 ms away and 50 ms centred until the backstep shows.
+                    guard = true;
+                    if ((now_ms / 50) % 2 == 0) {
+                        const bool right = (trainingDummyAway() > 0) == kAwayRight;
+                        stick = std::pair<std::uint8_t, std::uint8_t>{right ? 0xff : 0x00, 0x80};
+                    }
+                }
+            }
+        }
+        setPadScriptStick(1, stick);
+        setPadScriptHeld(1, 0, guard ? kTrainingGuardButton : 0);
     }
+    // CPU and Run away: controller index 3, the game's AI plays the opponent. Player 2: no script, controller 2.
 }
 
 void DebugOverlay::openLocalVsSelect() {
@@ -1353,6 +1730,9 @@ void DebugOverlay::updateLocalVs() {
                 setPvpLocalVsDuel(true);
                 setPvpTraining(training_, static_cast<std::uint32_t>(training_behaviour_));
                 training_duel_ = training_;
+                training_p1_character_ = local_vs_->pick(0).character;
+                training_p2_character_ = local_vs_->pick(1).character;
+                training_shortcut_warning_.reset();
                 versus_duel_seen_ = false;
                 resetVersusTopBar();
                 auto_match_battle_since_.reset();
@@ -1508,6 +1888,7 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
     updateVersusEntry();
     updateFieldSelect();
     updateLocalVs();
+    updateTrainingMenu();
     if (visible()) drawOverlayWindow(state_, sources_);
     if (pvpVisible()) {
         if (versusMode()) {
@@ -1518,14 +1899,33 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
     }
     if (versus_duel_) {
         // During the duel only its own bar, and not while the battle menu hides the fighters.
+        // Training's battle menu (it hides the fighters, so pvpInBattle() is false): its arte page's L1 / R1 pages
+        // list the allies' artes, and a shortcut set from them does nothing in a duel, which has no ally
+        // (RaeveinFG, 2026-12-20). The note shows only on an ally's list, just
+        // above the arte page's description box.
+        if (training_duel_ && versus_duel_seen_ && !pvpInBattle()) {
+            // The arte page's character: 0 player 1's own list, 1 and on an ally's (snapshot diff, 2026-12-20:
+            // 0 on Jude's list, 1 on Ludger's, twice each). Not confirmed outside that one session, so each change
+            // is logged.
+            constexpr std::uint32_t kArtePageMember = 0x011ae08c;
+            const std::optional<std::uint32_t> member = readGuestWord(kArtePageMember);
+            static std::optional<std::uint32_t> logged_member;
+            if (member != logged_member) {
+                logged_member = member;
+                logInfo("TRAINING: arte page member word {}", member ? std::to_string(*member) : "unreadable");
+            }
+            if (member.value_or(0) != 0u) {
+                drawTrainingWarning("Pay attention to who is selected for your Artes tab", 612.0f);
+            }
+        }
         if (versus_duel_seen_ && pvpInBattle()) {
             drawVersusTopBar(rematch_declined_);
             if (const char* banner = roundBanner()) drawRoundBanner(banner);
             if (rematch_open_) drawRematchPrompt(rematch_choice_, rematch_locked_);
-            if (training_duel_ && !pvpVisible()) {  // the F2 window shows the same and more
+            if (training_duel_ && !pvpVisible() && !training_menu_) {  // the F2 window and the page show the same
                 const bool lit = training_switched_at_ &&
                                  std::chrono::steady_clock::now() - *training_switched_at_ < std::chrono::seconds(2);
-                drawTrainingLine(trainingBehaviourName(training_behaviour_), lit);
+                drawTrainingLine(trainingOpponentText(training_behaviour_), lit);
             }
         }
     } else if (hudVisible()) {

@@ -51,9 +51,15 @@ enum class MenuPiece {
     DirDown,
     MenuPanel,
     MenuTitle,
+    RoundRibbonSlot,  // drawn by the round banner code, not through drawMenuPiece
+    TrainingWindow,
 };
 // Whether the menu pieces are loaded (with the HUD art).
 bool menuArtLoaded();
+// The font for the round ribbon text (Cinzel); null for the overlay's own.
+void setVersusTitleFont(ImFont* font);
+// The F2 window's background in Local VS and Training: the Training window frame (pvp::BackgroundHook).
+bool drawDuelWindowFrame(ImDrawList* draw, ImVec2 min, ImVec2 max);
 // Draws `piece` so its visible panel fills `min`..`max` (a glow margin baked into the piece is drawn outside), the
 // edges kept at `scale` of their size (9-slice); fixed-size pieces are stretched whole. False when not loaded.
 bool drawMenuPiece(ImDrawList* draw, MenuPiece piece, ImVec2 min, ImVec2 max, float scale);

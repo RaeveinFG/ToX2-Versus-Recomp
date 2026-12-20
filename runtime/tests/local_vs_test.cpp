@@ -428,11 +428,14 @@ void trainingSetupRows() {
     tox2::TrainingSetup setup;
     CHECK(setup.behaviour() == TrainingBehaviour::Stand);
     setup.apply(SelectAction::Right);
-    CHECK(setup.behaviour() == TrainingBehaviour::Guard);
-    setup.apply(SelectAction::Left);
-    setup.apply(SelectAction::Left);  // wraps from Stand to CPU
     CHECK(setup.behaviour() == TrainingBehaviour::Cpu);
-    CHECK(setup.valueText(TrainingRow::Behaviour) == "CPU");
+    setup.apply(SelectAction::Left);
+    setup.apply(SelectAction::Left);  // wraps from Stand to Player 2
+    CHECK(setup.behaviour() == TrainingBehaviour::Human);
+    CHECK(setup.valueText(TrainingRow::Behaviour) == "Player 2");
+    setup.apply(SelectAction::Left);
+    CHECK(setup.behaviour() == TrainingBehaviour::RunAway);
+    CHECK(setup.valueText(TrainingRow::Behaviour) == "Run away (WIP)");
     CHECK(!setup.apply(SelectAction::Accept));  // moves down to Recover HP
     CHECK(setup.row() == TrainingRow::Recover);
     setup.apply(SelectAction::Right);

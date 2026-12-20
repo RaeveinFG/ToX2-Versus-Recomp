@@ -2780,12 +2780,17 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
             std::array<std::uint32_t, tox2::kPvpPartySlots> partyAc{};
             std::array<std::uint32_t, tox2::kPvpPartySlots> statusOf{};  // status object of each party slot, 0 unknown
             {
-                const std::uint32_t limit = tox2::pvpHpLimit();
+                const std::uint32_t shared_limit = tox2::pvpHpLimit();
                 // A refill sets HP to the limit; knocked-out members (HP 0) are left alone, since HP alone
                 // may not lift the KO state.
-                const bool refill = tox2::detail::g_pvp_hp_refill.exchange(false) && limit != 0u;
+                const bool refill = tox2::detail::g_pvp_hp_refill.exchange(false);
                 for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) {
                     if (role[k] != 1u) continue;
+                    // Training sets each player's HP cap on its own (RaeveinFG, 2026-12-20).
+                    const std::uint32_t limit = !tox2::pvpTraining()          ? shared_limit
+                                                : k == tox2::pvpPlayer1Slot() ? tox2::trainingHpLimit(0)
+                                                : k == tox2::pvpPlayer2Slot() ? tox2::trainingHpLimit(1)
+                                                                              : shared_limit;
                     const std::uint32_t status = tox2Read32(base, slotBase + k * kSlotStride + 0x4cu);
                     if (!rangeOk(status, 0x18u)) continue;
                     const std::uint32_t hp_addr = status + 0x10u;
@@ -2800,6 +2805,132 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         for (std::uint32_t o = 0; o < 0x800u; o += 4u)
                             words += std::format(" {:x}", tox2Read32(base, status + o));
                         tox2::logInfo("PVP STATUS: slot {} character {} at 0x{:x}:{}", k, character, status, words);
+                    }
+                    // Research (Elize healing while hit, RaeveinFG 2026-12-20): every HP rise of a party member in a
+                    // Local VS duel, before this loop's own writes, with the TP and AC at that moment. A rise right
+                    // after a refill or a Training recover is ours, not the game's.
+                    // When each fighter's status object was first seen (a new battle), for the heal rule's grace.
+                    static std::array<std::uint32_t, tox2::kPvpPartySlots> healStatus{};
+                    static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> healSince{};
+                    static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> healAllowed{};
+                    if (healStatus[k] != status) {
+                        healStatus[k] = status;
+                        healSince[k] = std::chrono::steady_clock::now();
+                        healAllowed[k] = {};
+                    }
+                    if (tox2::pvpLocalVsDuel() && lastHp[k] != 0u && hp > lastHp[k] && !refill) {
+                        static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> lastHeal{};
+                        // Local VS balance (RaeveinFG, 2026-12-20): no passive healing (gains under 5 % of the max
+                        // HP, such as Ludger's ticks), and a heal (Elize's) at most once per 15 s per fighter, 200 HP
+                        // at most. Not in the first 3 s of a battle or during a round reset, where the mod fills HP
+                        // itself.
+                        constexpr auto kHealCooldown = std::chrono::seconds(15);
+                        constexpr auto kHealGrace = std::chrono::seconds(3);
+                        const auto now = std::chrono::steady_clock::now();
+                        const std::uint32_t full =
+                                limit != 0u ? limit
+                                : character >= 1u && character <= 9u
+                                        ? tox2Read32(base, tox2::kCharacterRecordFirst +
+                                                                   (character - 1u) * tox2::kCharacterRecordStride +
+                                                                   0x6ef4u)
+                                        : 0u;
+                        const std::uint32_t gain = hp - lastHp[k];
+                        const bool settling = now - healSince[k] < kHealGrace || tox2::detail::g_pvp_round_reset.load();
+                        if (!settling && full != 0u && full <= 99999u) {
+                            const bool passive = std::uint64_t{gain} * 20u < full;
+                            const bool cooling = healAllowed[k] != std::chrono::steady_clock::time_point{} &&
+                                                 now - healAllowed[k] < kHealCooldown;
+                            if (passive || cooling) {
+                                tox2::logInfo("HEAL: slot {} +{} HP taken back ({})", k, gain,
+                                              passive ? "passive" : "cooldown");
+                                tox2Write32(base, hp_addr, lastHp[k]);
+                                hp = lastHp[k];
+                            } else {
+                                healAllowed[k] = now;
+                                // A kept heal gives at most 200 HP (Elize's was 333 to 421).
+                                constexpr std::uint32_t kHealMax = 200u;
+                                if (gain > kHealMax) {
+                                    tox2::logInfo("HEAL: slot {} +{} HP cut to +{}", k, gain, kHealMax);
+                                    hp = lastHp[k] + kHealMax;
+                                    tox2Write32(base, hp_addr, hp);
+                                }
+                            }
+                        }
+                        const auto since = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastHeal[k]);
+                        lastHeal[k] = now;
+                        if (hp > lastHp[k])
+                            tox2::logInfo(
+                                    "HEAL: slot {} character {} +{} HP ({} -> {}), TP {}, AC {}, {} ms since its "
+                                    "last heal{}",
+                                    k, character, hp - lastHp[k], lastHp[k], hp, tox2Read32(base, status + 0x14u),
+                                    tox2Read32(base, status + 0x18u), since.count(),
+                                    k == tox2::pvpPlayer1Slot()   ? " (P1)"
+                                    : k == tox2::pvpPlayer2Slot() ? " (P2)"
+                                                                  : " (companion)");
+                    }
+                    // Training dummy (player 2): when it last lost HP, and whether it is off the ground, for Guard
+                    // after hit and Air Tech. Height grows upwards (a jump logs +50). The ground is the lowest height
+                    // the dummy has held still at for 0.3 s this battle: re-measuring it a fixed time after a hit
+                    // took the air as the ground when a launch kept it up longer (Time Disintegration, 2026-12-20).
+                    if (tox2::pvpTraining() && k == tox2::pvpPlayer2Slot()) {
+                        static std::uint32_t groundStatus = 0;
+                        static std::optional<float> ground;
+                        static float stillY = 0.0f;
+                        static std::int64_t stillSince = 0;
+                        const float y = std::bit_cast<float>(tox2Read32(base, slotBase + k * kSlotStride + 0xecu));
+                        const std::int64_t now_ms = tox2::trainingClockMs();
+                        if (lastHp[k] != 0u && hp < lastHp[k]) tox2::detail::g_training_dummy_hit_ms.store(now_ms);
+                        if (groundStatus != status) {
+                            groundStatus = status;
+                            ground.reset();
+                        }
+                        if (std::abs(y - stillY) > 0.5f) {
+                            stillY = y;
+                            stillSince = now_ms;
+                        } else if (now_ms - stillSince >= 300 && (!ground || y < *ground)) {
+                            ground = y;
+                        }
+                        if (!ground) ground = y;
+                        const float height = y - *ground;
+                        // Dodge: which world direction is away from player 1. Logged when it flips, with the state
+                        // words the dummy's actor changes as it guards, blocks and is hit (+0x14, +0x18, +0x25c),
+                        // to find the block state.
+                        {
+                            const std::uint32_t me = slotBase + k * kSlotStride;
+                            const std::uint32_t them = slotBase + tox2::pvpPlayer1Slot() * kSlotStride;
+                            const float dx = std::bit_cast<float>(tox2Read32(base, me + 0xe8u)) -
+                                             std::bit_cast<float>(tox2Read32(base, them + 0xe8u));
+                            const float dz = std::bit_cast<float>(tox2Read32(base, me + 0xf0u)) -
+                                             std::bit_cast<float>(tox2Read32(base, them + 0xf0u));
+                            // Along world x only: the duel starts the fighters facing each other along x
+                            // (rotation +-1.571). Picking z when they stood diagonally flipped the dodge
+                            // (2026-12-20).
+                            const int away = dx >= 0.0f ? 1 : -1;
+                            if (away != tox2::detail::g_training_dummy_away.exchange(away)) {
+                                tox2::logInfo("TRAINING: dummy away direction {} (dx {:.0f} dz {:.0f})", away, dx, dz);
+                            }
+                            static std::array<std::uint32_t, 3> lastState{};
+                            const std::array<std::uint32_t, 3> state{tox2Read32(base, me + 0x14u),
+                                                                     tox2Read32(base, me + 0x18u),
+                                                                     tox2Read32(base, me + 0x25cu)};
+                            // Actor +0x14 is the dummy's action: 3 standing, 0xa holding guard, 0xb blocking a hit
+                            // (about 0.4 s), 0x17 hit stun (about 0.45 s a hit); from this log, 2026-12-20.
+                            constexpr std::uint32_t kActionBlocking = 0xb;
+                            if (state[0] == kActionBlocking) tox2::detail::g_training_dummy_block_ms.store(now_ms);
+                            tox2::detail::g_training_dummy_action.store(state[0]);
+                            if (state != lastState) {
+                                lastState = state;
+                                tox2::logInfo("TRAINING: dummy state {:x} {:x} {:x} hp {}", state[0], state[1],
+                                              state[2], hp);
+                            }
+                        }
+                        constexpr float kAirborne = 20.0f;
+                        const bool airborne = height > kAirborne;
+                        if (airborne != tox2::trainingDummyAirborne()) {
+                            tox2::logInfo("TRAINING: dummy {} (height {:.1f} from the ground)",
+                                          airborne ? "in the air" : "on the ground", height);
+                        }
+                        tox2::detail::g_training_dummy_airborne.store(airborne);
                     }
                     // Damage %: a drop since the last frame is rescaled. A fighter the game has knocked out (HP 0)
                     // is left alone, since HP alone may not lift the KO state; otherwise HP stays at least 1.
@@ -2864,21 +2995,57 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                             hp = want;
                         }
                     }
-                    // Training: who Recover HP names does not go down. Below half the max HP (the HP limit, or
-                    // +0x6ef4 in the record) the fighter is filled up again; a write at HP 0 would come after the
-                    // game's own knockout.
+                    // Training: who Recover HP names is filled up once the combo on them is over (RaeveinFG,
+                    // 2026-12-20: a refill in the middle of a combo hid its damage): 2 s after their last HP loss,
+                    // and for the dummy only once it is standing or guarding again (actor +0x14). Below a tenth of
+                    // the max it is filled at once, so a long combo cannot knock it out. The max is the HP limit, or
+                    // +0x6ef4 in the record; a write at HP 0 would come after the game's own knockout.
+                    static std::array<std::uint32_t, tox2::kPvpPartySlots> recoverLastHp{};
+                    static std::array<std::int64_t, tox2::kPvpPartySlots> recoverLossMs{};
                     const std::uint32_t recover = tox2::pvpTrainingRecover();
                     const bool recovers = (k == tox2::pvpPlayer2Slot() && recover != tox2::kRecoverOff) ||
                                           (k == tox2::pvpPlayer1Slot() && recover == tox2::kRecoverBoth);
+                    const std::int64_t recover_now = tox2::trainingClockMs();
+                    if (hp < recoverLastHp[k]) recoverLossMs[k] = recover_now;
+                    recoverLastHp[k] = hp;
                     if (tox2::pvpTraining() && recovers && hp != 0u && character >= 1u && character <= 9u) {
                         const std::uint32_t full =
                                 limit != 0u ? limit
                                             : tox2Read32(base, tox2::kCharacterRecordFirst +
                                                                        (character - 1u) * tox2::kCharacterRecordStride +
                                                                        0x6ef4u);
-                        if (full != 0u && full <= 99999u && hp < full / 2u) {
+                        const std::uint32_t action = tox2::trainingDummyAction();
+                        const bool neutral = k != tox2::pvpPlayer2Slot() || action == tox2::kDummyStanding ||
+                                             action == tox2::kDummyGuarding;
+                        const bool combo_over = recover_now - recoverLossMs[k] >= 2000 && neutral;
+                        if (full != 0u && full <= 99999u && hp < full && (combo_over || hp < full / 10u)) {
                             tox2Write32(base, hp_addr, full);
                             hp = full;
+                            recoverLastHp[k] = hp;
+                        }
+                    }
+                    // Max TP by level tier (RaeveinFG's balance spec, 2026-12-20): Lv30 150, Lv50 250, Lv100 400;
+                    // the casters (Elize, Rowen, Muzet) 20 % more: 180 / 300 / 480. Balanced duels only (a Chaos pick
+                    // keeps the save's TP); Training's Max TP row can pick a value instead. The max (status +0x28)
+                    // is held there, and TP is filled to it when it changes.
+                    if (tox2::pvpLocalVsDuel() && character >= 1u && character <= 9u &&
+                        (k == tox2::pvpPlayer1Slot() || k == tox2::pvpPlayer2Slot())) {
+                        std::uint32_t want_tp = 0u;
+                        const bool caster = character == 4u || character == 6u || character == 8u;
+                        if (tox2::pvpTraining()) {
+                            want_tp = caster ? tox2::trainingMaxTp() * 6u / 5u : tox2::trainingMaxTp();
+                        } else if (tox2::pvpBalancedRules()) {
+                            const std::uint32_t level =
+                                    tox2Read32(base, tox2::kCharacterRecordFirst +
+                                                             (character - 1u) * tox2::kCharacterRecordStride + 0x0cu);
+                            const std::uint32_t tier = level >= 100u ? 400u : level >= 50u ? 250u : 150u;
+                            want_tp = caster ? tier * 6u / 5u : tier;
+                        }
+                        if (want_tp != 0u && tox2Read32(base, status + 0x28u) != want_tp) {
+                            tox2Write32(base, status + 0x28u, want_tp);
+                            tox2Write32(base, status + 0x14u, want_tp);
+                            topTp[k] = want_tp;
+                            tox2::logInfo("PVP: slot {} character {} max TP {}", k, character, want_tp);
                         }
                     }
                     // Infinite TP: TP is held at the most it has been this battle.
@@ -2887,7 +3054,49 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         topTp[k] = std::max(topTp[k], tp);
                         if (tox2::pvpInfiniteTp() && tp < topTp[k]) tox2Write32(base, status + 0x14u, topTp[k]);
                     }
-                    if (refill && hp != 0u && hp != limit) {
+                    // Local VS balance (RaeveinFG, 2026-12-20): TP comes back on its own, 2 % of the max each second
+                    // (casters 3 %), starting 1 s after TP was last spent. The two fighters only.
+                    if (tox2::pvpLocalVsDuel() && tp <= 9999u &&
+                        (k == tox2::pvpPlayer1Slot() || k == tox2::pvpPlayer2Slot())) {
+                        // The casters (Elize, Rowen, Muzet) get theirs back faster: 3 % a second (RaeveinFG).
+                        const std::uint32_t character_now = tox2Read32(base, status + 0x08u);
+                        const bool caster_regen = character_now == 4u || character_now == 6u || character_now == 8u;
+                        const std::uint32_t kTpRegenPermillePerSecond = caster_regen ? 30u : 20u;
+                        constexpr auto kTpRegenDelay = std::chrono::seconds(1);
+                        static std::array<std::uint32_t, tox2::kPvpPartySlots> regenStatus{};
+                        static std::array<std::uint32_t, tox2::kPvpPartySlots> regenLastTp{};
+                        static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> regenSpent{};
+                        static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> regenTick{};
+                        static std::array<std::uint32_t, tox2::kPvpPartySlots> regenCarry{};  // thousandths of a TP
+                        const auto now = std::chrono::steady_clock::now();
+                        if (regenStatus[k] != status) {
+                            regenStatus[k] = status;
+                            regenLastTp[k] = tp;
+                            regenSpent[k] = regenTick[k] = now;
+                            regenCarry[k] = 0u;
+                        }
+                        if (tp < regenLastTp[k]) regenSpent[k] = now;  // an arte: the regen waits
+                        std::uint32_t after = tp;
+                        const std::uint32_t tp_max = tox2Read32(base, status + 0x28u);
+                        if (now - regenSpent[k] >= kTpRegenDelay && tp_max <= 9999u && tp < tp_max) {
+                            const auto ms = static_cast<std::uint64_t>(
+                                    std::chrono::duration_cast<std::chrono::milliseconds>(now - regenTick[k]).count());
+                            // TP in thousandths: max * permille/1000 per second, ms/1000 of a second.
+                            regenCarry[k] += static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                                    std::uint64_t{tp_max} * kTpRegenPermillePerSecond * ms / 1000u, 1000000u));
+                            const std::uint32_t whole = regenCarry[k] / 1000u;
+                            regenCarry[k] %= 1000u;
+                            if (whole > 0u) {
+                                after = std::min(tp + whole, tp_max);
+                                tox2Write32(base, status + 0x14u, after);
+                            }
+                        } else {
+                            regenCarry[k] = 0u;
+                        }
+                        regenTick[k] = now;
+                        regenLastTp[k] = after;
+                    }
+                    if (refill && limit != 0u && hp != 0u && hp != limit) {
                         tox2Write32(base, hp_addr, limit);
                         hp = limit;
                     }
@@ -2939,6 +3148,16 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     if (player && tox2::pvpLocalVsDuel()) {
                         static std::array<std::uint32_t, tox2::kPvpPartySlots> lastAilments{};
                         std::uint32_t ailments = tox2Read32(base, status + kAilmentWord);
+                        // Training: a reset clears every ailment (bits 14 and up, as below; buffs stay) with its timer.
+                        if (tox2::pvpTraining() && tox2::detail::g_pvp_round_reset.load() && (ailments >> 14) != 0u) {
+                            for (std::uint32_t n = 14u; n < 32u; n++) {
+                                if ((ailments & (1u << n)) != 0u) tox2Write32(base, status + 0x469cu + n * 4u, 0u);
+                            }
+                            ailments &= (1u << 14) - 1u;
+                            tox2Write32(base, status + kAilmentWord, ailments);
+                            tox2Write32(base, status + 0x6e88u, tox2Read32(base, status + 0x6e88u) | 1u);
+                            tox2::logInfo("TRAINING: reset cleared slot {} ailments", k);
+                        }
                         if (ailments != lastAilments[k]) {
                             tox2::logInfo("PVP: Local VS, slot {} ailments {:#x} -> {:#x}", k, lastAilments[k],
                                           ailments);
@@ -3002,6 +3221,8 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                             }
                             last = timer;
                         }
+                        // A Training reset also ends the Stun immunity (clearing the Stun above would start it).
+                        if (tox2::pvpTraining() && tox2::detail::g_pvp_round_reset.load()) stunEndedAt[k] = {};
                         const bool stun_barred =
                                 balanced && ((ailments & (1u << kStunAilment)) != 0u ||
                                              (stunEndedAt[k] != std::chrono::steady_clock::time_point{} &&
@@ -3245,6 +3466,18 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 }
                 tox2::logInfo("PVP: round gives both players {} TP", kRoundTp);
             }
+            // Training: a reset (F7, touchpad, the page) also fills both players' TP and AC at once (RaeveinFG,
+            // 2026-12-20); the AC part is done where AC is limited, below.
+            static bool trainingFillAc = false;
+            if (tox2::detail::g_pvp_round_reset.load() && !roundResetSeen && tox2::pvpTraining()) {
+                trainingFillAc = true;
+                for (const std::uint32_t slot : {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()}) {
+                    if (slot >= tox2::kPvpPartySlots || statusOf[slot] == 0u) continue;
+                    const std::uint32_t max_tp = tox2Read32(base, statusOf[slot] + 0x28u);
+                    if (max_tp != 0u && max_tp <= 9999u) tox2Write32(base, statusOf[slot] + 0x14u, max_tp);
+                }
+                tox2::logInfo("TRAINING: reset fills TP and AC");
+            }
             if (tox2::detail::g_pvp_round_reset.load() && !roundResetSeen) {
                 roundResetSeen = true;  // this frame refilled both players
             } else if (roundResetSeen) {
@@ -3368,7 +3601,8 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     const std::uint32_t bonuses = tox2Read32(base, acOwner[j] + 0x6f68u);
                     const std::uint32_t allowed = maxAc[j] + std::min(bonuses, 16u) + dodgeHeld[j];
                     std::uint32_t target = allowed;
-                    if (tox2::pvpLocalVsDuel() && !infinite_ac) {
+                    const bool instant_ac = tox2::pvpTraining() && tox2::trainingInstantAc();
+                    if (tox2::pvpLocalVsDuel() && !infinite_ac && !instant_ac) {
                         if (refillOwner[j] != acOwner[j]) {
                             refillOwner[j] = acOwner[j];
                             refillShort[j] = 0u;
@@ -3395,6 +3629,13 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         }
                         target = allowed - std::min(refillShort[j], allowed);
                     }
+                    if (trainingFillAc) {
+                        refillShort[j] = 0u;
+                        refillCredit[j] = 0u;
+                        target = allowed;
+                        tox2Write32(base, acOwner[j] + 0x6efcu, allowed);
+                        tox2Write32(base, acOwner[j] + 0x18u, allowed);
+                    }
                     // Local VS also raises it: a weapon with less AC than the rule (Jude's first gauntlets give 5)
                     // still fights with the rule's max.
                     const std::uint32_t ceiling = tox2Read32(base, acOwner[j] + 0x6efcu);
@@ -3406,6 +3647,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         tox2Write32(base, acOwner[j] + 0x18u, allowed);
                     acSeen[j] = tox2Read32(base, acOwner[j] + 0x18u);
                 }
+                trainingFillAc = false;
                 const bool limited = acOwner[0] != 0u || acOwner[1] != 0u;
                 tox2::setMaxAcChanged(limited);
                 // PvP rules: guarding earns no AC (the game gives a random +1 for it), and critical hits keep adding

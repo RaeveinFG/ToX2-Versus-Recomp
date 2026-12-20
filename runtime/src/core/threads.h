@@ -670,6 +670,7 @@ inline std::atomic<bool> g_pvp_local_vs_duel{false};
 inline std::atomic<bool> g_pvp_flee_finished{false};
 inline std::atomic<bool> g_pvp_forfeit{false};
 inline std::atomic<bool> g_versus_menu_request{false};
+inline std::atomic<bool> g_training_menu_request{false};
 inline std::array<std::atomic<std::uint32_t>, 2> g_forfeit_hold{};
 inline std::array<std::atomic<bool>, 2>
         g_out_of_ac{};  // per port: that player's fighter has 0 AC  // per mille of the 2 s hold
@@ -680,13 +681,29 @@ inline std::array<std::atomic<int>, 2> g_start_control_mode{-1, -1};
 inline std::atomic<bool> g_pvp_local_vs_battle{false};
 inline std::atomic<bool> g_pvp_training{false};
 inline std::atomic<bool> g_pvp_training_cpu{false};
+inline std::atomic<bool> g_training_air_tech{false};
+inline std::atomic<std::uint32_t> g_training_stance{0};
+inline std::atomic<std::uint32_t> g_training_guard{0};
+inline std::atomic<std::int64_t> g_training_dummy_hit_ms{0};  // steady clock ms of the opponent's last HP loss
+inline std::atomic<bool> g_training_dummy_airborne{false};
+// Away from player 1 for the dummy: +1 / -1 along world x.
+inline std::atomic<int> g_training_dummy_away{1};
+inline std::atomic<std::uint32_t> g_training_dodge{0};
+// When the dummy last showed the block state (steady clock ms, 0 never).
+inline std::atomic<std::int64_t> g_training_dummy_block_ms{0};
+// The dummy's action word (actor +0x14) and the dodge count row (1 to 3 backsteps per trigger).
+inline std::atomic<std::uint32_t> g_training_dummy_action{0};
+inline std::atomic<std::uint32_t> g_training_dodge_count{1};
 inline std::atomic<std::uint32_t> g_pvp_training_behaviour{0};
 inline std::atomic<std::uint32_t> g_pvp_training_recover{0};
 inline std::atomic<std::uint32_t> g_pvp_hp_limit{0};
+inline std::array<std::atomic<std::uint32_t>, 2> g_training_hp_limit{};  // Training: per player, 0 is full
 inline std::atomic<bool> g_pvp_hp_refill{false};
 inline std::atomic<std::uint32_t> g_pvp_damage_percent{100};
 inline std::atomic<bool> g_pvp_infinite_tp{false};
-inline std::atomic<std::uint32_t> g_training_max_ac{6};  // Training's max AC; 0 is Infinite
+inline std::atomic<std::uint32_t> g_training_max_ac{6};    // Training's max AC; 0 is Infinite
+inline std::atomic<bool> g_training_instant_ac{false};     // Training: the game's own AC refill
+inline std::atomic<std::uint32_t> g_training_max_tp{150};  // Training's max TP tier (casters get 20 % more)
 inline std::atomic<bool> g_pvp_even_stats{false};
 inline std::atomic<bool> g_pvp_ac_limit{true};  // on by default; it only acts during 1v1
 inline std::atomic<bool> g_pvp_rounds{false};
@@ -772,6 +789,12 @@ inline void setPvpHpLimit(std::uint32_t limit) {
     if (limit != 0) detail::g_pvp_hp_refill.store(true);
 }
 inline void requestPvpHpRefill() { detail::g_pvp_hp_refill.store(true); }
+// Training: each player's own HP cap (0: full HP), in place of the shared one; setting it refills that player too.
+inline std::uint32_t trainingHpLimit(int player) { return detail::g_training_hp_limit[player & 1].load(); }
+inline void setTrainingHpLimit(int player, std::uint32_t limit) {
+    detail::g_training_hp_limit[player & 1].store(limit);
+    if (limit != 0) detail::g_pvp_hp_refill.store(true);
+}
 // Moves the enemies under the arena and freezes them there, out of sight.
 inline bool pvpHideEnemies() { return detail::g_pvp_hide_enemies.load(); }
 inline void setPvpHideEnemies(bool hide) { detail::g_pvp_hide_enemies.store(hide); }
@@ -799,13 +822,20 @@ inline void setPvpTpHold(bool on) { detail::g_pvp_tp_hold.store(on); }
 // the arena, before the match freezes it (a frozen actor no longer shows a move).
 inline void setPvpLocalVsBattle(bool on) { detail::g_pvp_local_vs_battle.store(on); }
 // Training (Versus menu): a Local VS duel against an opponent player 1 picked, with endless rounds and no score.
-// The opponent's behaviour: kTrainingStand, kTrainingGuard or kTrainingCpu (the overlay's TrainingBehaviour order).
-// It can change during the duel (F7, the F2 window). With CPU the opponent's party slot gets controller index 3, a
-// port with no pad, so the game's own battle AI plays it instead of controller 2.
-inline constexpr std::uint32_t kTrainingStand = 0, kTrainingGuard = 1, kTrainingCpu = 2;
+// Who controls the opponent: kTrainingStand (a dummy: its stance, guard and air tech are the training page's rows),
+// kTrainingCpu, kTrainingRunAway (CPU with the Strategy "Be Careful") or kTrainingHuman (controller 2 plays it, as in
+// Local VS), the overlay's TrainingBehaviour order. It can change during the duel (the training page, the F2
+// window). With CPU and Run away the opponent's party slot gets controller index 3, a port with no pad, so the game's
+// own battle AI plays it instead of controller 2.
+inline constexpr std::uint32_t kTrainingStand = 0, kTrainingCpu = 1, kTrainingRunAway = 2, kTrainingHuman = 3;
+// The dummy's rows: stance (stands, or jumps every 1.5 s) and guard (never, always, or after a hit until the hits
+// stop).
+inline constexpr std::uint32_t kTrainingStanceStand = 0, kTrainingStanceJump = 1;
+inline constexpr std::uint32_t kTrainingGuardOff = 0, kTrainingGuardAlways = 1, kTrainingGuardAfterHit = 2;
 inline void setPvpTrainingBehaviour(std::uint32_t behaviour) {
     detail::g_pvp_training_behaviour.store(behaviour);
-    detail::g_pvp_training_cpu.store(detail::g_pvp_training.load() && behaviour == kTrainingCpu);
+    detail::g_pvp_training_cpu.store(detail::g_pvp_training.load() &&
+                                     (behaviour == kTrainingCpu || behaviour == kTrainingRunAway));
 }
 inline void setPvpTraining(bool on, std::uint32_t behaviour) {
     detail::g_pvp_training.store(on);
@@ -844,6 +874,35 @@ inline void keepStartControlMode(std::uint32_t port, int mode) {
 }
 inline std::uint32_t pvpTrainingBehaviour() { return detail::g_pvp_training_behaviour.load(); }
 inline bool pvpTrainingCpu() { return detail::g_pvp_training_cpu.load(); }
+// Training: the opponent tries to tech in the air (taps guard while airborne after a hit); the game decides whether
+// the launch can be teched.
+inline bool trainingAirTech() { return detail::g_training_air_tech.load(); }
+inline std::uint32_t trainingStance() { return detail::g_training_stance.load(); }
+inline void setTrainingStance(std::uint32_t stance) { detail::g_training_stance.store(stance); }
+inline std::uint32_t trainingGuard() { return detail::g_training_guard.load(); }
+inline void setTrainingGuard(std::uint32_t guard) { detail::g_training_guard.store(guard); }
+inline void setTrainingAirTech(bool on) { detail::g_training_air_tech.store(on); }
+// Training: when the opponent last lost HP (steady clock milliseconds, 0 never) and whether it is off the ground.
+inline std::int64_t trainingDummyHitMs() { return detail::g_training_dummy_hit_ms.load(); }
+inline bool trainingDummyAirborne() { return detail::g_training_dummy_airborne.load(); }
+inline int trainingDummyAway() { return detail::g_training_dummy_away.load(); }
+inline std::int64_t trainingDummyBlockMs() { return detail::g_training_dummy_block_ms.load(); }
+// The dummy's action (actor +0x14): 3 standing, 9 after a backstep, 0xa holding guard, 0xb blocking, 0x10
+// backstep, 0x17 hit stun, 0x1f air tech (logs, 2026-12-20).
+inline constexpr std::uint32_t kDummyStanding = 3, kDummyAfterStep = 9, kDummyGuarding = 0xa, kDummyBlocking = 0xb,
+                               kDummyBackstep = 0x10, kDummyHitStun = 0x17;
+inline std::uint32_t trainingDummyAction() { return detail::g_training_dummy_action.load(); }
+inline std::uint32_t trainingDodgeCount() { return detail::g_training_dodge_count.load(); }
+inline void setTrainingDodgeCount(std::uint32_t count) { detail::g_training_dodge_count.store(count); }
+// The dummy's dodge: kTrainingDodgeOff, kTrainingDodgeAfterHit (as soon as it can after a hit) or
+// kTrainingDodgeAfterGuard (as soon as a block ends).
+inline constexpr std::uint32_t kTrainingDodgeOff = 0, kTrainingDodgeAfterHit = 1, kTrainingDodgeAfterGuard = 2;
+inline std::uint32_t trainingDodge() { return detail::g_training_dodge.load(); }
+inline void setTrainingDodge(std::uint32_t dodge) { detail::g_training_dodge.store(dodge); }
+inline std::int64_t trainingClockMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+}
 // Who gets HP back below half during training: kRecoverOpponent, kRecoverBoth or kRecoverOff (the overlay's
 // TrainingRecover order).
 inline constexpr std::uint32_t kRecoverOpponent = 0, kRecoverBoth = 1, kRecoverOff = 2;
@@ -865,6 +924,14 @@ inline constexpr std::array<std::uint32_t, 4> kTrainingMaxAcChoices = {6, 8, 10,
 inline constexpr std::uint32_t kTrainingInfiniteAc = 10;  // the max shown while AC is Infinite
 inline std::uint32_t trainingMaxAc() { return detail::g_training_max_ac.load(); }
 inline void setTrainingMaxAc(std::uint32_t ac) { detail::g_training_max_ac.store(ac); }
+// Training: AC comes back all at once when the fighter stops attacking (the game's own refill) instead of the Versus
+// refill of 1 at a time.
+inline bool trainingInstantAc() { return detail::g_training_instant_ac.load(); }
+inline void setTrainingInstantAc(bool on) { detail::g_training_instant_ac.store(on); }
+// Training: the max TP tier to practise with; the casters (Elize, Rowen, Muzet) get 20 % more, as in Local VS.
+inline constexpr std::array<std::uint32_t, 3> kTrainingMaxTpChoices = {150, 250, 400};
+inline std::uint32_t trainingMaxTp() { return detail::g_training_max_tp.load(); }
+inline void setTrainingMaxTp(std::uint32_t tp) { detail::g_training_max_tp.store(tp); }
 // Rounds won by each player in the running match: a point each time the other player is knocked out.
 inline std::uint32_t pvpScore(int player) { return detail::g_pvp_score[player].load(); }
 inline void resetPvpScore() {
@@ -882,6 +949,10 @@ inline bool takePvpForfeit() { return detail::g_pvp_forfeit.exchange(false); }
 inline void requestVersusMenu() { detail::g_versus_menu_request.store(true); }
 inline bool versusMenuRequested() { return detail::g_versus_menu_request.load(); }
 inline bool takeVersusMenuRequest() { return detail::g_versus_menu_request.exchange(false); }
+// Select held during a Training duel: the controller Training settings page.
+inline void requestTrainingMenu() { detail::g_training_menu_request.store(true); }
+inline bool trainingMenuRequested() { return detail::g_training_menu_request.load(); }
+inline bool takeTrainingMenuRequest() { return detail::g_training_menu_request.exchange(false); }
 // Whether player `player` (0 P1, 1 P2) has 0 AC, updated each battle frame. A Local VS duel then blocks their free run.
 inline void setOutOfAc(std::uint32_t player, bool out) {
     if (player < 2) detail::g_out_of_ac[player].store(out);

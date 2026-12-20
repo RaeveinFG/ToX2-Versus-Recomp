@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -35,14 +36,18 @@ struct ArteSelectHalf {
     std::string fighter;
     std::vector<std::string> tabs;
     int tab = 0;
-    std::array<std::string, 4> slots;
-    std::array<int, 4> tp{};
+    std::array<std::string, 8> slots;  // four arte button directions, then four right stick shortcuts
+    std::array<int, 8> tp{};
     int row = 0;
     bool ready = false;
 };
 // The arte select between the fighters and the match: each player sets the artes on their arte button.
 void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_view enter, std::string_view back,
                     const LocalVsFonts& fonts);
+// The Training settings page (Select held in a Training duel): `rows` as label and value (empty value: an action
+// row), `row` the selected one.
+void drawTrainingMenu(const std::vector<std::pair<std::string, std::string>>& rows, int row, std::string_view enter,
+                      std::string_view back, const LocalVsFonts& fonts);
 // The Local VS rounds prompt shown before the fighters: Best of 5 (row 0, the default) or Best of 3 (row 1).
 void drawRoundsPrompt(int row, std::string_view enter, std::string_view back, const LocalVsFonts& fonts);
 void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::string_view back,
