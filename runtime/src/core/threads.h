@@ -667,6 +667,9 @@ inline std::atomic<bool> g_pvp_place_both{false};
 inline std::atomic<bool> g_pvp_revive_downed{false};
 inline std::atomic<bool> g_pvp_tp_hold{false};
 inline std::atomic<bool> g_pvp_local_vs_duel{false};
+inline std::atomic<bool> g_pvp_flee_finished{false};
+inline std::atomic<bool> g_pvp_forfeit{false};
+inline std::atomic<bool> g_versus_menu_request{false};
 inline std::atomic<bool> g_pvp_training_artes_request{false};
 inline std::atomic<bool> g_pvp_training_reset_request{false};
 inline std::array<std::atomic<bool>, 4> g_control_mode_advance{};
@@ -777,6 +780,10 @@ inline bool takePvpPlaceP2() { return detail::g_pvp_place_p2.exchange(false); }
 // A Local VS duel is on (its battle, until it ends). Local VS-only rules check this; F3's match does not set it.
 inline void setPvpLocalVsDuel(bool on) { detail::g_pvp_local_vs_duel.store(on); }
 inline bool pvpLocalVsDuel() { return detail::g_pvp_local_vs_duel.load(); }
+// Local VS: the battle's flee filled its bar, so the Versus battle is over (set by the duel loop, taken by the
+// overlay).
+inline void setPvpFleeFinished() { detail::g_pvp_flee_finished.store(true); }
+inline bool takePvpFleeFinished() { return detail::g_pvp_flee_finished.exchange(false); }
 inline void requestPvpPlaceBoth() { detail::g_pvp_place_both.store(true); }
 inline bool takePvpPlaceBoth() { return detail::g_pvp_place_both.exchange(false); }
 // Local VS: let the knocked-out fighter stand up (Recall, held since the K.O.) after the move back to the starts.
@@ -861,6 +868,17 @@ inline void resetPvpScore() {
     detail::g_pvp_score[0].store(0);
     detail::g_pvp_score[1].store(0);
 }
+// A forfeit: `winner` (0 or 1) gets the points that win the set, so the result shows as after a last round.
+inline void awardPvpSet(int winner) {
+    detail::g_pvp_forfeit.store(true);
+    detail::g_pvp_score[winner].store(detail::g_pvp_rounds_to_win.load());
+}
+// True once after a forfeit: the overlay skips the rematch prompt and goes back to the fighter select.
+inline bool takePvpForfeit() { return detail::g_pvp_forfeit.exchange(false); }
+// Select held in the field (seen by cellPadGetData, which runs every frame): the overlay opens the Versus menu.
+inline void requestVersusMenu() { detail::g_versus_menu_request.store(true); }
+inline bool versusMenuRequested() { return detail::g_versus_menu_request.load(); }
+inline bool takeVersusMenuRequest() { return detail::g_versus_menu_request.exchange(false); }
 // Rounds (best of 3 or 5): while a match runs, knocking the other player out wins a round. Below the winning points the
 // loser is revived after 3 s the way a Life Bottle does it, and both players get full HP (the HP limit, if set).
 inline bool pvpRounds() { return detail::g_pvp_rounds.load(); }

@@ -10,10 +10,10 @@
 
 #include "core/versus_title.h"
 
-#include <chrono>
-
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -248,8 +248,17 @@ void requestActorMove(std::uint32_t actor, const std::array<std::uint32_t, 3>& p
                       bool turn_around) {
     {
         const std::lock_guard lock(g_battle_mutex);
-        g_moves_queued.push_back(
-                ActorMove{.actor = actor, .position = position, .face_like = face_like, .turn_around = turn_around});
+        const ActorMove move{.actor = actor, .position = position, .face_like = face_like, .turn_around = turn_around};
+        // A move still waiting for the same actor is replaced, so a caller asking every frame (the Local VS flee)
+        // never builds up a queue.
+        const auto waiting =
+                std::find_if(g_moves_queued.begin(), g_moves_queued.end(),
+                             [actor](const ActorMove& queued) { return queued.actor == actor && !queued.shrink; });
+        if (waiting != g_moves_queued.end()) {
+            *waiting = move;
+        } else {
+            g_moves_queued.push_back(move);
+        }
     }
     g_move_pending = true;
 }

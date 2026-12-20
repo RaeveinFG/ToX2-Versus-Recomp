@@ -18,6 +18,7 @@
 
 #include "core/game_faces.h"
 #include "core/game_mode.h"
+#include "core/threads.h"
 #include "overlay/overlay_model.h"
 #include "render/present_overlay.h"
 #include "overlay/local_vs_model.h"
@@ -79,7 +80,7 @@ public:
     ImGuiContext* imguiContext() const { return imgui_; }
 
     PresentOverlayRequests onFlip(const PresentFrameInfo& info) override;
-    bool wantsDraw() const override { return (anyVisible() || hudVisible()) && !failed(); }
+    bool wantsDraw() const override { return (anyVisible() || hudVisible() || versusMenuRequested()) && !failed(); }
     void record(VkCommandBuffer cmd, const Presenter::Target& target) override;
 
 private:
@@ -91,12 +92,19 @@ private:
     // Sends ImGui the focus event for a change of anyVisible().
     void focusChanged(bool any_visible);
     // The Local VS screen, once per frame between NewFrame and Render: F6, both pads, drawing and applying.
+    void updateFieldSelect();
     void updateLocalVs();
     // The rules page before the character select: either pad changes the rows; Continue writes them to the match
     // settings, Back leaves Local VS. Returns true while the page is up.
     bool updateLocalVsRules();
     // The training setup page in place of the rules; true while it is open.
     bool updateTrainingSetup();
+    // Training's starting rules (opponent and HP recovery from training_values_), set without the setup screen.
+    void applyTrainingDefaults();
+    // Local VS's fixed rules, set without the rules screen.
+    void applyLocalVsDefaults();
+    // Opens the fighter select (Local VS or Training, by training_), as F6 does in the field.
+    void openLocalVsSelect();
     // Stand and Guard press player 2's port during a training duel; the script ends with the duel.
     void updateTrainingInput();
     // Presses the confirm button on the title (its cursor is back on Continue) once the Versus menu has closed, so
@@ -169,6 +177,10 @@ private:
     // the next set from the starts; any No leaves the set decided (renderer's thread).
     bool rematch_open_ = false;
     bool rematch_declined_ = false;
+    // A forfeit ended the set: the fighter select opens once the battle is left.
+    bool forfeit_return_ = false;
+    // The Versus battle's flee filled its bar; the duel ends on the first frame without a battle.
+    bool flee_finished_seen_ = false;
     std::array<int, 2> rematch_choice_{};
     std::array<bool, 2> rematch_locked_{};
     std::array<SelectInput, 2> rematch_inputs_{};

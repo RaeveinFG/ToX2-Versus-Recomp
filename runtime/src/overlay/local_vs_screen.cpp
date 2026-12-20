@@ -403,7 +403,7 @@ void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, st
         const char* note;
     };
     std::array<Item, kVersusEntryRowCount> items = {{
-            {VersusEntryRow::LocalVs, "Local VS", "Two players, one PC: pick the rules, then your fighters."},
+            {VersusEntryRow::LocalVs, "Local VS", "Two players, one PC: pick your fighters, best of 3."},
             {VersusEntryRow::Training, "Training", "Practise against an opponent that stands, guards or fights."},
             {VersusEntryRow::Online, "Online", "Coming soon."},
             {VersusEntryRow::Back, "Back", "Return to the title."},

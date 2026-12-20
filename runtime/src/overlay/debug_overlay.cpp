@@ -115,18 +115,6 @@ void writeLocalVsSave(const std::string& name) {
     logInfo("VERSUS: Local VS will load '{}' from now on ({})", name, kLocalVsSaveFile);
 }
 
-// The rules page's starting values: the match settings as they are now, and the Rounds Local VS last played.
-LocalVsRuleValues currentLocalVsRules(std::uint32_t rounds_to_win) {
-    LocalVsRuleValues values;
-    values.rounds_to_win = rounds_to_win;
-    values.even_stats = pvpEvenStats();
-    values.hp_limit = pvpHpLimit();
-    values.damage_percent = pvpDamagePercent();
-    values.infinite_tp = pvpInfiniteTp();
-    values.ac_limit = pvpAcLimit();
-    return values;
-}
-
 }  // namespace
 
 DebugOverlay::DebugOverlay(VkContext& context, OverlaySources sources)
@@ -431,6 +419,16 @@ void DebugOverlay::updateRematch() {
         constexpr auto kResultShown = std::chrono::seconds(2);
         if (!set_decided_since_) set_decided_since_ = now;
         if (now - *set_decided_since_ < kResultShown) return;
+        if (takePvpForfeit()) {
+            // A forfeit has no rematch: the battle is left at once, and the fighter select opens after it.
+            rematch_declined_ = true;
+            forfeit_return_ = true;
+            flee_started_ = now;
+            flee_tries_ = 1;
+            flee_snaps_ = 0;
+            logInfo("LOCALVS: forfeit, leaving the battle for the fighter select");
+            return;
+        }
         rematch_open_ = true;
         rematch_choice_ = {};
         rematch_locked_ = {};
@@ -808,6 +806,35 @@ bool DebugOverlay::updateLocalVsRules() {
     return true;
 }
 
+void DebugOverlay::applyLocalVsDefaults() {
+    // Full HP, 100% damage, normal TP, the AC limit on, no even stats (RaeveinFG, 2026-12-20). A match starts as best
+    // of 3; best of 5 is picked in the match HUD.
+    local_vs_rounds_to_win_ = 2;
+    setPvpEvenStats(false);
+    setPvpHpLimit(0);
+    setPvpDamagePercent(100);
+    setPvpInfiniteTp(false);
+    setPvpAcLimit(true);
+    logInfo("LOCALVS: rules: best of 3, even stats off, full HP, damage 100%, TP normal, AC balance");
+}
+
+void DebugOverlay::applyTrainingDefaults() {
+    // The opponent and HP recovery stay as the F2 window last left them.
+    training_values_.behaviour = static_cast<TrainingBehaviour>(pvpTrainingBehaviour());
+    training_values_.recover = static_cast<TrainingRecover>(pvpTrainingRecover());
+    training_behaviour_ = training_values_.behaviour;
+    // Plain rules to start from: full HP, normal damage and TP, the AC limit on. The F2 window changes them in the
+    // duel.
+    setPvpEvenStats(false);
+    setPvpHpLimit(0);
+    setPvpDamagePercent(100);
+    setPvpInfiniteTp(false);
+    setPvpAcLimit(true);
+    setPvpTrainingRecover(static_cast<std::uint32_t>(training_values_.recover));
+    logInfo("TRAINING: opponent {}, recover HP {}", trainingBehaviourName(training_behaviour_),
+            trainingRecoverName(training_values_.recover));
+}
+
 bool DebugOverlay::updateTrainingSetup() {
     if (!training_setup_) return false;
     const std::array<SelectSample, 2> samples = sampleSelectPads();
@@ -826,17 +853,7 @@ bool DebugOverlay::updateTrainingSetup() {
     }
     if (choice == RulesChoice::Continue) {
         training_values_ = training_setup_->values();
-        training_behaviour_ = training_values_.behaviour;
-        // Plain rules to start from: full HP, normal damage and TP, the AC limit on. The F2 window changes them in
-        // the duel.
-        setPvpEvenStats(false);
-        setPvpHpLimit(0);
-        setPvpDamagePercent(100);
-        setPvpInfiniteTp(false);
-        setPvpAcLimit(true);
-        setPvpTrainingRecover(static_cast<std::uint32_t>(training_values_.recover));
-        logInfo("TRAINING: opponent {}, recover HP {}", trainingBehaviourName(training_behaviour_),
-                trainingRecoverName(training_values_.recover));
+        applyTrainingDefaults();
         training_setup_.reset();
         local_vs_inputs_ = {};  // the button that pressed Continue acts on the character select only after a new press
         return false;
@@ -918,7 +935,41 @@ void DebugOverlay::updateTrainingInput() {
     }
 }
 
+void DebugOverlay::openLocalVsSelect() {
+    // Not during a battle: Ready would queue a second battle on top of the running one, and the game
+    // freezes in the battle transition.
+    local_vs_.emplace();
+    local_vs_->setWeapons(loadLocalVsWeapons());
+    local_vs_inputs_ = {};  // buttons still down from the game act only after a new press
+    local_vs_status_.clear();
+    if (training_) {
+        // Training goes straight to the fighters (RaeveinFG, 2026-12-20): the opponent and HP recovery are
+        // set in the duel's F2 window, starting from the last values used.
+        applyTrainingDefaults();
+    } else {
+        // Local VS goes straight to the fighters too: the character versions decide stats, TP and AC now.
+        applyLocalVsDefaults();
+    }
+    local_vs_open_.store(true, std::memory_order_relaxed);
+    setPadHeldByOverlay(true);
+}
+
+void DebugOverlay::updateFieldSelect() {
+    // Select held in the field (cellPadGetData asks): the Versus menu opens as with F6. Ignored in a battle or while a
+    // Versus screen is already up.
+    if (!takeVersusMenuRequest()) return;
+    if (!versusMode() || pvpInBattle() || local_vs_ || field_entry_ || versus_duel_) return;
+    local_vs_toggle_.store(true, std::memory_order_relaxed);
+    logInfo("VERSUS: Select held in the field, Versus menu");
+}
+
 void DebugOverlay::updateLocalVs() {
+    // After a forfeit the players go back to the fighter select once the field is back (2026-12-20).
+    if (forfeit_return_ && !local_vs_ && !versus_duel_ && versusMode() && !pvpInBattle()) {
+        forfeit_return_ = false;
+        logInfo("LOCALVS: back to the fighter select after the forfeit");
+        openLocalVsSelect();
+    }
     if (local_vs_toggle_.exchange(false, std::memory_order_relaxed)) {
         if (local_vs_) {
             closeLocalVs();
@@ -932,19 +983,7 @@ void DebugOverlay::updateLocalVs() {
             local_vs_open_.store(true, std::memory_order_relaxed);
         } else if (versusMode() && !pvpInBattle()) {
             field_entry_picked_ = false;
-            // Not during a battle: Ready would queue a second battle on top of the running one, and the game
-            // freezes in the battle transition.
-            local_vs_.emplace();
-            local_vs_->setWeapons(loadLocalVsWeapons());
-            local_vs_inputs_ = {};  // buttons still down from the game act only after a new press
-            local_vs_status_.clear();
-            if (training_) {
-                training_setup_.emplace(training_values_);
-            } else {
-                local_vs_rules_.emplace(currentLocalVsRules(local_vs_rounds_to_win_));
-            }
-            local_vs_open_.store(true, std::memory_order_relaxed);
-            setPadHeldByOverlay(true);
+            openLocalVsSelect();
         } else {
             local_vs_open_.store(false, std::memory_order_relaxed);
         }
@@ -979,9 +1018,14 @@ void DebugOverlay::updateLocalVs() {
         // Back from the top row returns to the rules; the picks are kept for when the players come back.
         local_vs_->resume();
         if (training_) {
-            training_setup_.emplace(training_values_);
+            // No setup screen before the fighters: Back from the top row leaves Training.
+            logInfo("TRAINING: left from the fighter select");
+            training_ = false;
+            closeLocalVs();
         } else {
-            local_vs_rules_.emplace(currentLocalVsRules(local_vs_rounds_to_win_));
+            // No rules screen before the fighters: Back from the top row leaves Local VS.
+            logInfo("LOCALVS: left from the fighter select");
+            closeLocalVs();
         }
         local_vs_inputs_ = {};
         return;
@@ -1000,6 +1044,7 @@ void DebugOverlay::updateLocalVs() {
                 endPvpMatch();
                 resetPvpScore();
                 rematch_declined_ = false;
+                flee_finished_seen_ = false;
                 party_restore_pending_ = trimLocalVsParty();
                 party_battle_seen_ = false;
                 requestBattle(kLocalVsBattle);
@@ -1077,7 +1122,23 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
         // battle.
         const auto kOver = rematch_declined_ ? std::chrono::seconds(10) : std::chrono::seconds(900);
         const auto clock_now = std::chrono::steady_clock::now();
-        if (pvpInBattle() || flee_started_) {
+        // A finished flee ends the Versus battle as soon as the battle is gone, without the 10 s wait: a field battle
+        // that starts right after (the leader landed near enemies) is then a normal one, with its menu, not the duel.
+        // Ending it while the battle still ran (at the full flee bar) made player 2 an ally and woke the arena's
+        // enemy (2026-12-20).
+        if (takePvpFleeFinished() && rematch_declined_) flee_finished_seen_ = true;
+        if (flee_finished_seen_ && !pvpInBattle()) {
+            logInfo("LOCALVS: the flee finished and the battle is gone, the Versus battle is over");
+            flee_finished_seen_ = false;
+            flee_started_.reset();
+            setPadScript(0, 0);
+            versus_duel_ = false;
+            setPvpLocalVsDuel(false);
+            versus_duel_gone_since_.reset();
+            endPvpMatch();
+            resetPvpScore();
+            hud_visible_.store(false, std::memory_order_relaxed);
+        } else if (pvpInBattle() || flee_started_) {
             if (pvpInBattle()) versus_duel_seen_ = true;
             versus_duel_gone_since_.reset();
         } else if (versus_duel_seen_) {
@@ -1151,6 +1212,7 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
         }
     }
     updateVersusEntry();
+    updateFieldSelect();
     updateLocalVs();
     if (visible()) drawOverlayWindow(state_, sources_);
     if (pvpVisible()) {

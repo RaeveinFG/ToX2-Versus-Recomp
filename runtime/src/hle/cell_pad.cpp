@@ -27,6 +27,7 @@
 #include <string_view>
 #include <utility>
 
+#include "core/game_mode.h"
 #include "core/log.h"
 #include "core/threads.h"
 #include "tox2/ppu_context.h"
@@ -291,6 +292,25 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
             if ((digital2 & bit) != 0u) state.button[kPadButtonPressureFirst + index] = 0xff;
         }
     }
+    // Before the transform block below removes L3 + R3: the Local VS forfeit reads them.
+    const std::uint16_t raw_digital1 = state.button[kPadButtonDigital1];
+    // Versus mode in the field: Select (Back on most pads) held for half a second asks for the Versus menu, as F6
+    // does (RaeveinFG, 2026-12-20). Checked here because the overlay runs only while it draws something. A short
+    // tap stays the game's.
+    if (tox2::versusMode() && !tox2::pvpLocalVsDuel() && port < 2) {
+        static std::array<std::chrono::steady_clock::time_point, 2> select_since{};
+        static std::array<bool, 2> select_sent{};
+        const auto now = std::chrono::steady_clock::now();
+        if ((raw_digital1 & 0x01u) == 0u) {
+            select_since[port] = {};
+            select_sent[port] = false;
+        } else if (select_since[port] == std::chrono::steady_clock::time_point{}) {
+            select_since[port] = now;
+        } else if (!select_sent[port] && now - select_since[port] >= std::chrono::milliseconds(500)) {
+            select_sent[port] = true;
+            tox2::requestVersusMenu();
+        }
+    }
     if ((g_pad_transform_block.load() & (1u << port)) != 0u) {
         // L3 and R3 in digital1: 0x02 and 0x04.
         constexpr std::uint16_t kSticks = 0x02u | 0x04u;
@@ -350,6 +370,40 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         if ((state.button[kPadButtonDigital2] & kL1) == 0u) {
             state.button[kPadButtonDigital2] &= ~kR1;
             state.button[kPadButtonPressureFirst + kR1Pressure] = 0;
+        }
+        // No menus once a match runs (RaeveinFG, 2026-12-20): Triangle (the battle menu, digital2 0x10), Start and
+        // Select (digital1 0x08 and 0x01) never reach the game. Artes are picked before the match.
+        constexpr std::uint16_t kTriangle = 0x10u;
+        constexpr std::size_t kTrianglePressure = 4;
+        constexpr std::uint16_t kStart = 0x08u;
+        constexpr std::uint16_t kSelect = 0x01u;
+        state.button[kPadButtonDigital2] &= ~kTriangle;
+        state.button[kPadButtonPressureFirst + kTrianglePressure] = 0;
+        state.button[kPadButtonDigital1] &= ~(kStart | kSelect);
+        // Forfeit: L3 + R3 (digital1 0x02 and 0x04) held for 2 s loses the set; the other player wins it at once.
+        // Start pauses the game, so it cannot be part of it. L3 + R3 is Ludger's transformation, which a Local VS
+        // duel blocks anyway (setPadTransformBlock); for everyone the pair never reaches the game together. Port 0
+        // is P1, port 1 P2, as on the rematch prompt.
+        constexpr std::uint16_t kSticks = 0x02u | 0x04u;
+        if ((state.button[kPadButtonDigital1] & kSticks) == kSticks) state.button[kPadButtonDigital1] &= ~kSticks;
+        constexpr auto kForfeitHold = std::chrono::seconds(2);
+        static std::array<std::chrono::steady_clock::time_point, kMaxPads> forfeit_since{};
+        static std::array<bool, kMaxPads> forfeit_done{};
+        const bool both = (raw_digital1 & kSticks) == kSticks;
+        if (!both) {
+            forfeit_since[port] = {};
+            forfeit_done[port] = false;
+        } else if (port < 2 && !forfeit_done[port]) {
+            const auto now = std::chrono::steady_clock::now();
+            if (forfeit_since[port] == std::chrono::steady_clock::time_point{}) forfeit_since[port] = now;
+            const std::uint32_t to_win = tox2::pvpRoundsToWin();
+            const bool decided = tox2::pvpScore(0) >= to_win || tox2::pvpScore(1) >= to_win;
+            if (now - forfeit_since[port] >= kForfeitHold && !decided) {
+                forfeit_done[port] = true;
+                const int winner = port == 0 ? 1 : 0;
+                tox2::awardPvpSet(winner);
+                logInfo("PVP: P{} forfeits (L3 + R3 held 2 s); the set goes to P{}", port + 1, winner + 1);
+            }
         }
     }
     const bool press_on = (entry.setting & kSettingPressOn) != 0;

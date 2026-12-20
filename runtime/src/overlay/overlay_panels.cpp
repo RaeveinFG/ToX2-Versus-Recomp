@@ -13,6 +13,7 @@
 #include <system_error>
 #include <format>
 #include <iterator>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -27,6 +28,8 @@
 namespace tox2 {
 
 namespace {
+
+#include "overlay/arte_numbers.inc"
 
 constexpr float kBaseFontSize = 13.0f;  // the default font size before DPI scaling
 constexpr float kWindowOffset = 10.0f;
@@ -569,6 +572,25 @@ bool applyVersusSkills(std::uint32_t character) {
     return fields.empty() || writeCharacterFields(character, fields);
 }
 
+// Every arte of all nine characters to `uses` (use count slot: record +0x514 + 4 * the arte's attack number, checked
+// against snapshots of all nine). Returns how many characters were written. The counts alone never block saving
+// (RaeveinFG, 2026-12-20: Vanilla players may keep them); a Versus copy of the characters still does.
+int setAllArteUses(std::uint32_t uses) {
+    constexpr std::uint32_t kArteUsesBase = 0x514u;
+    int written = 0;
+    std::size_t artes = 0;
+    for (const ArteNumbers& character : kArteNumbers) {
+        LevelFields fields;
+        for (const std::uint16_t attack : character.attacks) fields.emplace_back(kArteUsesBase + 4u * attack, uses);
+        if (writeCharacterFields(character.character, fields, false)) {
+            ++written;
+            artes += fields.size();
+        }
+    }
+    logInfo("VERSUS: arte uses set to {}: {} of {} characters, {} artes", uses, written, kArteNumbers.size(), artes);
+    return written;
+}
+
 }  // namespace
 
 std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
@@ -580,6 +602,9 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
         return "The Versus build could not be made from this save.";
     }
     if (!applyVersusBuild(kVersusBuildFile, nullptr)) return "The Versus build could not be applied (see the log).";
+    // Versus default (RaeveinFG, 2026-12-20): every arte fully used, so all mastery bonuses are on for everyone. The
+    // build above is in memory only and blocks saving, so the save's own counts are untouched.
+    if (setAllArteUses(9999u) != static_cast<int>(kArteNumbers.size())) return "The arte uses could not be set.";
     std::vector<std::uint32_t> list = *found;
     for (std::uint32_t position = 0; position < 2; ++position) {
         const std::uint32_t character = model.pick(static_cast<int>(position)).character;
@@ -767,6 +792,9 @@ public:
         // Both players fight with the characters from pvp-characters.bin. They stay on after the match: switching them
         // off during a battle broke the fighter's sounds and crashed the game when the battle ended.
         if (!pvpCharactersOn()) setPvpCharacters(true, "pvp-characters.bin");
+        // Versus default: every arte at 9,999 uses. Only on the PvP characters, so the loaded save's own records are
+        // never changed (they come back when the PvP characters are switched off).
+        if (pvpCharactersOn()) setAllArteUses(9999u);
         g_hud_wanted.store(true);
     }
     void endMatch() override {
@@ -861,29 +889,10 @@ public:
             pvp::rowLabel("Artes");
             if (pvp::choice(theme, "Open menu (F8)##training", false)) requestPvpTrainingArtesMenu();
         }
-        // Test (2026-12-19): Ludger's arte use counts to 9,999, shown in normal play too so a field battle's results
-        // screen can apply the use bonuses. Each character record holds one use count per arte (Azure Edge +0x1928,
-        // Falling Snow +0x1930, Hunting Phoenix +0x1934, one slot per internal arte number). Writing +0x1500..+0x1c80
-        // for every character crashed the next field battle, so this writes only the part where Ludger's counts were
-        // seen: +0x1864..+0x1950, which includes his Dual Blades artes A_A_00..A_A_15 (+0x190c..+0x1948).
+        // Local VS, Training and F3 matches set every arte to 9,999 uses on their own (setAllArteUses); this row does
+        // it by hand, also in Vanilla, where the save may keep the counts.
         pvp::rowLabel("Arte Uses");
-        // 9999 is the last use milestone (a chance to use no AC while linked); 9998 stays just under it.
-        constexpr std::array<std::uint32_t, 2> kArteUseChoices = {9999u, 9998u};
-        for (std::size_t i = 0; i < kArteUseChoices.size(); ++i) {
-            if (i != 0) ImGui::SameLine();
-            const std::uint32_t uses = kArteUseChoices[i];
-            const std::string label = std::format("Ludger {} (test)##arteuses", uses);
-            if (pvp::choice(theme, label.c_str(), false)) {
-                constexpr std::uint32_t kArteUsesFirst = 0x1864u;
-                constexpr std::uint32_t kArteUsesEnd = 0x1950u;
-                LevelFields fields;
-                for (std::uint32_t offset = kArteUsesFirst; offset < kArteUsesEnd; offset += 4u)
-                    fields.emplace_back(offset, uses);
-                const bool written = writeCharacterFields(kLudger, fields);
-                logInfo("TRAINING: Ludger arte uses set to {} (+0x{:x}..+0x{:x}): {}", uses, kArteUsesFirst,
-                        kArteUsesEnd, written ? "ok" : "failed");
-            }
-        }
+        if (pvp::choice(theme, "All artes 9999##arteuses", false)) setAllArteUses(9999u);
         // Everyone fights with the characters from pvp-characters.bin; the save's own come back when switched off.
         static bool characters_failed = false;
         pvp::rowLabel("PvP Characters");

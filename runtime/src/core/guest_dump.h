@@ -113,7 +113,10 @@ bool ludgerL1Lock();
 // Writes big-endian words into `character`'s record at the given offsets (each below kCharacterRecordBytes - 4),
 // for the Local VS level table: level, HP/TP, EXP and stats captured from a real level-up. Blocks saving until a
 // save is loaded, like the other record changes. False when the record is not there or an offset is out of range.
-bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields);
+// `blocks_saving` false: the values are ones a save may keep (arte use counts), so the write alone does not block
+// saving; anything else that blocks it still does.
+bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields,
+                          bool blocks_saving = true);
 // Raises the EXP of every character on the party list below `level` to that level's start, so the game's own level-up
 // gives them the real stats after the next battle. Characters at or above it are left alone. Returns how many were
 // raised.

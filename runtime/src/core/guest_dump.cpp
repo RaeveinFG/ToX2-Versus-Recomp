@@ -580,7 +580,8 @@ void setLudgerL1Lock(bool on) { g_ludger_l1_lock.store(on); }
 
 bool ludgerL1Lock() { return g_ludger_l1_lock.load(); }
 
-bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields) {
+bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields,
+                          bool blocks_saving) {
     std::uint8_t* record = recordPointer(character);
     if (record == nullptr) return false;
     const GuestMemory& memory = process().memory;
@@ -589,7 +590,7 @@ bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std
         if (offset > kCharacterRecordBytes - 4u || !memory.isCommitted(at + offset, 4u)) return false;
     }
     for (const auto& [offset, value] : fields) writeGuestWord(record + offset, value);
-    g_records_touched = true;
+    if (blocks_saving) g_records_touched = true;
     logInfo("CHARACTERS: {} record fields written ({})", character, fields.size());
     return true;
 }

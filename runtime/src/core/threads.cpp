@@ -1723,11 +1723,29 @@ void loadPvpSiteOverrides() {
 // is kept here and the duel's HP watch takes 5% off that actor's next HP drop.
 namespace {
 std::atomic<std::uint32_t> g_back_hit_actor{0};
+// The actor of the hit fn_87d04 is applying on this thread, for tox2HitRollHook (same call, later).
+thread_local std::uint32_t t_hit_actor = 0;
+// Per duel slot: the slot's actor while Balanced bars a new Stun on it (stunned now, or less than 6 s since its Stun
+// ended), else 0. Set by the duel's ailment watch, read by tox2HitRollHook.
+std::array<std::atomic<std::uint32_t>, tox2::kPvpPartySlots> g_stun_barred_actor{};
+
+bool stunBarred(std::uint32_t actor) {
+    if (actor == 0u) return false;
+    for (const auto& barred : g_stun_barred_actor) {
+        if (barred.load(std::memory_order_relaxed) == actor) return true;
+    }
+    return false;
+}
 }  // namespace
 
 void tox2HitEffectsHook(Tox2PpuContext* ctx, uint8_t* base) {
     if (!tox2::pvpLocalVsDuel()) return;
+    t_hit_actor = static_cast<std::uint32_t>(ctx->gpr[3]);
     const auto hit = static_cast<std::uint32_t>(ctx->gpr[4]);
+    // Research (2026-12-20): every hit's attack number, to name the strong-attack directions and to see which hits
+    // pick a downed fighter up.
+    tox2::logInfo("PVP: hit, attack {:#x} on actor {:#x}{}", tox2Read32(base, hit + 0x2cu), t_hit_actor,
+                  tox2Read8(base, hit + 0x61u) != 0u ? " (from behind)" : "");
     if (tox2Read8(base, hit + 0x61u) != 0u) g_back_hit_actor.store(static_cast<std::uint32_t>(ctx->gpr[3]));
 }
 
@@ -1759,7 +1777,18 @@ void tox2HitRollHook(Tox2PpuContext* ctx, uint8_t* base) {
     const std::uint32_t kind = tox2Read32(base, entry_at + 8u);
     enum class StunRule : std::uint8_t { Never, GameRoll, Always };
     StunRule rule = StunRule::Always;
-    if (kind == kNormalAttack) {
+    // Balanced: no Stun on a fighter already stunned or within 6 s of its last Stun. Decided here, so the hit keeps its
+    // normal flinch; removing the Stun after the game applied it left the hit with no hitstun at all (2026-12-20,
+    // Crushing Blow after a Stun).
+    const bool barred = stunBarred(t_hit_actor);
+    // Artes that already knock the opponent back get no Stun on top (RaeveinFG, 2026-12-20).
+    constexpr std::array<std::uint32_t, 1> kNoStunArtes = {
+            0x4d1u,  // Ludger (dual swords): Time Disintegration
+    };
+    const bool no_stun_arte = std::find(kNoStunArtes.begin(), kNoStunArtes.end(), attack) != kNoStunArtes.end();
+    if (barred || no_stun_arte) {
+        rule = StunRule::Never;
+    } else if (kind == kNormalAttack) {
         rule = StunRule::Never;
     } else if (kind == kStrongAttack) {
         const bool hammer = attack >= kLudgerHammerStrongFirst && attack <= kLudgerHammerStrongLast;
@@ -1768,7 +1797,9 @@ void tox2HitRollHook(Tox2PpuContext* ctx, uint8_t* base) {
     static std::atomic<int> logged{0};
     if (logged.fetch_add(1) < 60) {
         tox2::logInfo("PVP: Stun roll, chance {}, attack {:#x} kind {}: {}", chance, attack, kind,
-                      rule == StunRule::Never      ? "never"
+                      barred                       ? "never (Stun barred on this fighter)"
+                      : no_stun_arte               ? "never (arte knocks back)"
+                      : rule == StunRule::Never    ? "never"
                       : rule == StunRule::GameRoll ? "game's roll"
                                                    : "always");
     }
@@ -2367,17 +2398,22 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 fleeObject = ref - 0x20u;
             }
             // The flee ends the battle: player 1 goes back to their own start (see duelStart) so the field puts the
-            // party leader where they were before the battle. Once per flee.
+            // party leader where they were before the battle. Kept there on every frame of the flee: moved once at its
+            // start, the flee's run carried the leader off, and the field put them next to enemies, which started a
+            // new battle (2026-12-20).
             // The flee object is there from the battle's start; its bar (+0xa0) only fills while the flee runs.
+            // The hold stops just before the bar is full, so no move is still queued when the battle ends.
             static bool returned = false;
-            const bool fleeing = fleeObject != 0u && std::bit_cast<float>(tox2Read32(base, fleeObject + 0xa0u)) > 0.0f;
+            const float flee_bar = fleeObject != 0u ? std::bit_cast<float>(tox2Read32(base, fleeObject + 0xa0u)) : 0.0f;
+            const bool fleeing = flee_bar > 0.0f && flee_bar < 0.9f;
+            if (flee_bar >= 0.99f) tox2::setPvpFleeFinished();
             if (!fleeing) {
                 returned = false;
-            } else if (!returned) {
+            } else {
                 const std::uint32_t p1 = tox2::pvpPlayer1Slot();
                 tox2::requestActorMove(slotBase + p1 * kSlotStride, spawnAt[p1]);
+                if (!returned) tox2::logInfo("PVP: Local VS, flee: player 1 held at their own start");
                 returned = true;
-                tox2::logInfo("PVP: Local VS, flee: player 1 back at their own start");
             }
             if (fleeObject != 0u) {
                 const float bar = std::bit_cast<float>(tox2Read32(base, fleeObject + 0xa0u));
@@ -2953,6 +2989,11 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                             }
                             last = timer;
                         }
+                        const bool stun_barred =
+                                balanced && ((ailments & (1u << kStunAilment)) != 0u ||
+                                             (stunEndedAt[k] != std::chrono::steady_clock::time_point{} &&
+                                              now - stunEndedAt[k] < kStunImmunity));
+                        g_stun_barred_actor[k].store(stun_barred ? actor_slot : 0u, std::memory_order_relaxed);
                         const std::uint32_t state = tox2Read32(base, actor_slot + 0x194u);
                         if ((state & kConfusedMarker) != 0u)
                             tox2Write32(base, actor_slot + 0x194u, state & ~kConfusedMarker);
