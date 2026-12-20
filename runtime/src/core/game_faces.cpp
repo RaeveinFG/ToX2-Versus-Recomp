@@ -62,8 +62,10 @@ public:
     }
 
     // The file's bytes, inflated when it is stored as a TLZC item.
-    std::optional<std::vector<std::uint8_t>> read(std::string_view name) {
-        const auto found = index_.find(nameHash(name));
+    std::optional<std::vector<std::uint8_t>> read(std::string_view name) { return readHash(nameHash(name)); }
+
+    std::optional<std::vector<std::uint8_t>> readHash(std::uint32_t hash) {
+        const auto found = index_.find(hash);
         if (found == index_.end()) return std::nullopt;
         const std::size_t at = kFileArray + std::size_t{found->second} * kFileRecord;
         if (at + 24 > header_.size()) return std::nullopt;
@@ -166,6 +168,12 @@ std::optional<FaceAtlas> loadFaceAtlas(const std::filesystem::path& usrdir) {
     }
     if (atlas.present == 0) return std::nullopt;
     return atlas;
+}
+
+std::optional<std::vector<std::uint8_t>> readGameFileByHash(const std::filesystem::path& usrdir, std::uint32_t hash) {
+    Archive archive;
+    if (!archive.open(usrdir)) return std::nullopt;
+    return archive.readHash(hash);
 }
 
 std::optional<std::filesystem::path> gameUsrdir() {

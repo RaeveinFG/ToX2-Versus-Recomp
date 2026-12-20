@@ -12,10 +12,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <tuple>
@@ -26,6 +28,7 @@
 #include "core/host_file.h"
 #include "core/log.h"
 #include "core/threads.h"
+#include "core/versus_labels.h"
 #include "tox2/ppu_context.h"
 #include "lv2/cell_error.h"
 #include "lv2/sys_sync.h"
@@ -60,6 +63,15 @@ constexpr std::uint32_t kDirentSize = 258;
 constexpr std::uint8_t kTypeDirectory = 1;
 constexpr std::uint8_t kTypeRegular = 2;
 
+enum class ArchivePart : std::uint8_t { None, Header, Data };
+
+ArchivePart archivePartOf(const std::filesystem::path& host) {
+    const std::string name = host.filename().string();
+    if (name == "FILEHEADER.TOFHDB") return ArchivePart::Header;
+    if (name == "TLFILE.TLDAT") return ArchivePart::Data;
+    return ArchivePart::None;
+}
+
 struct DirEntry {
     std::string name;
     bool is_dir;
@@ -75,6 +87,8 @@ struct FsObject {
     VfsDevice device = VfsDevice::None;
     VfsDeviceInfo info = {512, true};
     bool read_only = false;
+    // The game's archive index or data file, whose reads the Versus title labels hook (core/versus_labels.h).
+    ArchivePart archive = ArchivePart::None;
     host::File file;
     std::int32_t flags = 0;
     std::vector<DirEntry> entries;
@@ -307,6 +321,7 @@ std::uint32_t openFile(std::string_view path, std::int32_t flags, std::uint32_t&
 
     auto object = std::make_shared<FsObject>();
     object->file = std::move(*file);
+    object->archive = archivePartOf(res.host);
     object->flags = flags;
     object->device = res.device;
     object->info = res.info;
@@ -438,7 +453,18 @@ std::uint64_t transfer(FsObject& file, bool write, std::uint8_t* data, std::uint
     if (!write && traceFileReads()) {
         if (const auto position = file.file.seek(0, kSeekCur)) traceFileRead(0, *position, size);
     }
-    return transferLocked(file.file, write, data, size, code);
+    if (write || file.archive == ArchivePart::None) return transferLocked(file.file, write, data, size, code);
+    const auto position = file.file.seek(0, kSeekCur);
+    if (!position) return transferLocked(file.file, write, data, size, code);
+    if (file.archive == ArchivePart::Data) {
+        if (const auto served = tox2::versusLabelsRead(*position, data, size)) {
+            std::ignore = file.file.seek(static_cast<std::int64_t>(*position + *served), kSeekSet);
+            return *served;
+        }
+    }
+    const std::uint64_t total = transferLocked(file.file, write, data, size, code);
+    if (file.archive == ArchivePart::Header) tox2::versusLabelsOnHeaderRead(*position, data, total);
+    return total;
 }
 
 // Like transfer() at an absolute offset, leaving the file position where it was (the console's
@@ -459,8 +485,13 @@ std::uint64_t transferAt(FsObject& file, bool write, std::uint64_t offset, std::
         code = write ? kCellEinval : kCellOk;
     } else if (const auto moved = file.file.seek(static_cast<std::int64_t>(offset), kSeekSet); !moved) {
         code = mapHostError(moved.error(), {});
+    } else if (const auto served = !write && file.archive == ArchivePart::Data
+                                           ? tox2::versusLabelsRead(offset, data, size)
+                                           : std::nullopt) {
+        total = *served;
     } else {
         total = transferLocked(file.file, write, data, size, code);
+        if (!write && file.archive == ArchivePart::Header) tox2::versusLabelsOnHeaderRead(offset, data, total);
     }
     // Best effort: the transfer's result is already decided, and a failed restore has no error to report.
     std::ignore = file.file.seek(static_cast<std::int64_t>(*saved), kSeekSet);

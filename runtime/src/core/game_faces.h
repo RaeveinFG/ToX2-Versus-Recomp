@@ -27,6 +27,9 @@ struct FaceAtlas {
 // `usrdir` holds FILEHEADER.TOFHDB and TLFILE.TLDAT. Nullopt when neither file can be read or no face is found.
 std::optional<FaceAtlas> loadFaceAtlas(const std::filesystem::path& usrdir);
 
+// One archive file by its name hash, inflated when stored compressed. Nullopt when it cannot be read.
+std::optional<std::vector<std::uint8_t>> readGameFileByHash(const std::filesystem::path& usrdir, std::uint32_t hash);
+
 // The install's USRDIR on the host, through the VFS: the hdd install first, then the disc folder.
 std::optional<std::filesystem::path> gameUsrdir();
 
