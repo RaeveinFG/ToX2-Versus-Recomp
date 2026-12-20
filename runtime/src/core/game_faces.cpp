@@ -8,6 +8,7 @@
 #include <iterator>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <unordered_map>
 
@@ -168,6 +169,85 @@ std::optional<FaceAtlas> loadFaceAtlas(const std::filesystem::path& usrdir) {
     }
     if (atlas.present == 0) return std::nullopt;
     return atlas;
+}
+
+namespace {
+
+constexpr std::uint32_t kArteDatabase = 0x61c84d2a;     // BTLDB: one 0x70-byte record per attack
+constexpr std::uint32_t kArteNameStrings = 0x009a5b1d;  // STR_BTL_MA_..._NAME and the other battle strings
+constexpr std::size_t kArteRecord = 0x70;
+
+// A NUL-terminated string at `pos`, or empty when it runs off the end.
+std::string cString(const std::vector<std::uint8_t>& data, std::size_t pos) {
+    if (pos >= data.size()) return {};
+    const auto end = std::find(data.begin() + static_cast<std::ptrdiff_t>(pos), data.end(), std::uint8_t{0});
+    return {data.begin() + static_cast<std::ptrdiff_t>(pos), end};
+}
+
+// The Japanese table marks readings as <Ruby text="...">word</Ruby>; only the word is kept.
+std::string stripRuby(std::string text) {
+    for (std::size_t open = text.find("<Ruby"); open != std::string::npos; open = text.find("<Ruby", open)) {
+        const std::size_t body = text.find('>', open);
+        if (body == std::string::npos) break;
+        text.erase(open, body + 1 - open);
+    }
+    for (std::size_t close = text.find("</Ruby>"); close != std::string::npos; close = text.find("</Ruby>")) {
+        text.erase(close, 7);
+    }
+    return text;
+}
+
+}  // namespace
+
+std::optional<ArteCatalog> loadArteCatalog(const std::filesystem::path& usrdir) {
+    Archive archive;
+    if (!archive.open(usrdir)) return std::nullopt;
+    const auto database = archive.readHash(kArteDatabase);
+    if (!database || database->size() < 8) return std::nullopt;
+    // The names: a count at 4, then key and value offsets (from their own fields) for each string.
+    std::unordered_map<std::string, std::string> names;
+    if (const auto strings = archive.readHash(kArteNameStrings); strings && strings->size() >= 8) {
+        const std::uint32_t count = be32(strings->data() + 4);
+        for (std::uint32_t i = 0; i < count && 8 + std::size_t{i} * 8 + 8 <= strings->size(); ++i) {
+            const std::size_t field = 8 + std::size_t{i} * 8;
+            const std::uint32_t key = be32(strings->data() + field);
+            const std::uint32_t value = be32(strings->data() + field + 4);
+            if (key == 0 || value == 0) continue;
+            std::string name = cString(*strings, field + key);
+            if (name.ends_with("_NAME"))
+                names.emplace(std::move(name), stripRuby(cString(*strings, field + 4 + value)));
+        }
+    }
+    // Code names are BTL_MA_PC_<character>_<group>_<nn> (Ludger: BTL_MA_PC_RUT_<weapon>_<group>_<nn>). Group A is
+    // martial artes, M arcane artes, B Mystic Artes; word 2 is the kind (2 martial, 4 to 6 arcane), word 12 the TP.
+    constexpr std::array<std::string_view, 9> kCodes = {"JUR", "MIR", "ALV", "ELI", "REI", "LOE", "GAI", "MUS", "RUT"};
+    ArteCatalog catalog;
+    const std::uint32_t count = be32(database->data() + 4);
+    for (std::uint32_t i = 0; i < count && 8 + (std::size_t{i} + 1) * kArteRecord <= database->size(); ++i) {
+        const std::uint8_t* record = database->data() + 8 + std::size_t{i} * kArteRecord;
+        const std::uint32_t kind = be32(record + 8);
+        if (kind != 2 && (kind < 4 || kind > 6)) continue;
+        const std::string code = cString(*database, 8 + std::size_t{i} * kArteRecord + 4 + be32(record + 4));
+        if (!code.starts_with("BTL_MA_PC_") || code.size() < 14) continue;
+        const auto found = std::find(kCodes.begin(), kCodes.end(), std::string_view(code).substr(10, 3));
+        if (found == kCodes.end()) continue;
+        const auto character = static_cast<std::size_t>(found - kCodes.begin()) + 1;
+        std::uint8_t weapon = 0;
+        if (character == 9) {
+            // BTL_MA_PC_RUT_<A dual swords | B hammer | C guns | D Chromatus>_A_<nn>
+            const char letter = code.size() > 14 ? code[14] : 'D';
+            if (letter < 'A' || letter > 'C') continue;
+            weapon = static_cast<std::uint8_t>(letter - 'A' + 1);
+        }
+        ArteInfo info;
+        info.attack = static_cast<std::uint16_t>(be32(record));
+        info.weapon = weapon;
+        info.tp = static_cast<std::uint16_t>(be32(record + 48));
+        const auto name = names.find("STR_" + code + "_NAME");
+        info.name = name != names.end() && !name->second.empty() ? name->second : code;
+        catalog.artes[character].push_back(std::move(info));
+    }
+    return catalog;
 }
 
 std::optional<std::vector<std::uint8_t>> readGameFileByHash(const std::filesystem::path& usrdir, std::uint32_t hash) {

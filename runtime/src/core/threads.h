@@ -670,6 +670,9 @@ inline std::atomic<bool> g_pvp_local_vs_duel{false};
 inline std::atomic<bool> g_pvp_flee_finished{false};
 inline std::atomic<bool> g_pvp_forfeit{false};
 inline std::atomic<bool> g_versus_menu_request{false};
+inline std::array<std::atomic<std::uint32_t>, 2> g_forfeit_hold{};
+inline std::array<std::atomic<bool>, 2>
+        g_out_of_ac{};  // per port: that player's fighter has 0 AC  // per mille of the 2 s hold
 inline std::atomic<bool> g_pvp_training_artes_request{false};
 inline std::atomic<bool> g_pvp_training_reset_request{false};
 inline std::array<std::atomic<bool>, 4> g_control_mode_advance{};
@@ -879,6 +882,18 @@ inline bool takePvpForfeit() { return detail::g_pvp_forfeit.exchange(false); }
 inline void requestVersusMenu() { detail::g_versus_menu_request.store(true); }
 inline bool versusMenuRequested() { return detail::g_versus_menu_request.load(); }
 inline bool takeVersusMenuRequest() { return detail::g_versus_menu_request.exchange(false); }
+// Whether player `player` (0 P1, 1 P2) has 0 AC, updated each battle frame. A Local VS duel then blocks their free run.
+inline void setOutOfAc(std::uint32_t player, bool out) {
+    if (player < 2) detail::g_out_of_ac[player].store(out);
+}
+inline bool outOfAc(std::uint32_t player) { return player < 2 && detail::g_out_of_ac[player].load(); }
+// How far player `player` (0, 1) has held L3 + R3 toward a forfeit, 0..1 (0 when not holding).
+inline void setForfeitHold(std::uint32_t player, float fraction) {
+    if (player < 2) detail::g_forfeit_hold[player].store(static_cast<std::uint32_t>(fraction * 1000.0f));
+}
+inline float forfeitHold(std::uint32_t player) {
+    return player < 2 ? static_cast<float>(detail::g_forfeit_hold[player].load()) / 1000.0f : 0.0f;
+}
 // Rounds (best of 3 or 5): while a match runs, knocking the other player out wins a round. Below the winning points the
 // loser is revived after 3 s the way a Life Bottle does it, and both players get full HP (the HP limit, if set).
 inline bool pvpRounds() { return detail::g_pvp_rounds.load(); }

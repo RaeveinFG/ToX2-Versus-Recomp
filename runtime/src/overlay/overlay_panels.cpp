@@ -8,11 +8,15 @@
 #include <cfloat>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <format>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -20,6 +24,8 @@
 #include "audio/audio_engine.h"
 #include "audio/audio_output.h"
 #include "core/guest_dump.h"
+#include "core/log.h"
+#include "core/png_image.h"
 #include "core/threads.h"
 #include "imgui.h"
 #include "pvp_menu/pvp_menu.h"
@@ -1320,11 +1326,168 @@ void resetVersusTopBar() {
 namespace {
 std::uint64_t g_faces_texture = 0;
 std::uint32_t g_faces_present = 0;
+float g_atlas_height = static_cast<float>(kFaceHeight);
+float g_atlas_width = static_cast<float>(kFaceAtlasWidth);  // widened when the HUD art is added
+
+#include "overlay/versus_hud_art.inc"
+
+// The match HUD pieces, in kHudPngs order (tools/hud/embed_hud_art.py). Sizes, 9-slice margins and fill directions
+// are in assets/versus-hud/README.md.
+enum class HudPiece : std::uint8_t {
+    HpFrame,
+    HpFill,
+    HpFillLow,
+    HpTrail,
+    TpFrame,
+    TpFill,
+    AcGear,
+    AcGearEmpty,
+    PortraitFrame,
+    DotWon,
+    DotOpen,
+    RoundDial,
+    ControlChip,
+    BannerRound1,  // .. BannerRound5
+    BannerRound2,
+    BannerRound3,
+    BannerRound4,
+    BannerRound5,
+    BannerFinalRound,
+    BannerFight,
+    BannerKo,
+    BannerP1Wins,
+    BannerP2Wins,
+    BannerLeaving,
+    ForfeitBg,
+    ForfeitFill,
+    ForfeitFull,
+    MenuFirst,  // MenuPiece order from here (overlay_panels.h)
+    Count = MenuFirst + 16
+};
+struct HudRect {
+    float x = 0, y = 0, w = 0, h = 0;  // pixels in the atlas
+};
+std::array<HudRect, static_cast<std::size_t>(HudPiece::Count)> g_hud_rects{};
+bool g_hud_parsed = false;  // set by appendVersusHudArt, read once the texture is handed over
+bool g_hud_art = false;     // the texture holds the pieces
 }  // namespace
 
-void setVersusFaces(std::uint64_t texture, std::uint32_t present) {
+void setVersusFaces(std::uint64_t texture, std::uint32_t present, std::uint32_t height) {
     g_faces_texture = texture;
     g_faces_present = present;
+    g_atlas_height = static_cast<float>(std::max(height, kFaceHeight));
+    g_hud_art = texture != 0 && g_hud_parsed;
+}
+
+bool appendVersusHudArt(FaceAtlas& atlas) {
+    static_assert(kHudPngs.size() == static_cast<std::size_t>(HudPiece::Count));
+    std::vector<RgbaImage> images;
+    for (std::size_t i = 0; i < kHudPngs.size(); ++i) {
+        std::optional<RgbaImage> image = decodePngRgba8(kHudPngs[i], 2048);
+        if (!image || image->width > atlas.width) {
+            logWarn("tox2: versus HUD: piece {} could not be decoded, the HUD is drawn without the art", i);
+            return false;
+        }
+        images.push_back(std::move(*image));
+    }
+    // The atlas is widened to two banners side by side (it stays below 4096 rows that way); the portraits keep
+    // their place at its top left.
+    constexpr std::uint32_t kArtAtlasWidth = 2440;
+    if (atlas.width < kArtAtlasWidth) {
+        std::vector<std::uint8_t> wide(std::size_t{kArtAtlasWidth} * atlas.height * 4, 0);
+        for (std::uint32_t row = 0; row < atlas.height; ++row) {
+            std::memcpy(wide.data() + std::size_t{row} * kArtAtlasWidth * 4,
+                        atlas.rgba.data() + std::size_t{row} * atlas.width * 4, std::size_t{atlas.width} * 4);
+        }
+        atlas.rgba = std::move(wide);
+        atlas.width = kArtAtlasWidth;
+    }
+    // Shelves under the portraits, 2 pixels apart so linear filtering does not bleed between pieces.
+    constexpr std::uint32_t kPad = 2;
+    std::uint32_t x = 0;
+    std::uint32_t y = atlas.height + kPad;
+    std::uint32_t shelf = 0;
+    std::array<std::array<std::uint32_t, 2>, kHudPngs.size()> at{};
+    for (std::size_t i = 0; i < images.size(); ++i) {
+        if (x + images[i].width > atlas.width) {
+            x = 0;
+            y += shelf + kPad;
+            shelf = 0;
+        }
+        at[i] = {x, y};
+        x += images[i].width + kPad;
+        shelf = std::max(shelf, images[i].height);
+    }
+    atlas.height = y + shelf;
+    atlas.rgba.resize(std::size_t{atlas.width} * atlas.height * 4, 0);
+    for (std::size_t i = 0; i < images.size(); ++i) {
+        const RgbaImage& image = images[i];
+        for (std::uint32_t row = 0; row < image.height; ++row) {
+            std::memcpy(atlas.rgba.data() + ((std::size_t{at[i][1]} + row) * atlas.width + at[i][0]) * 4,
+                        image.pixels.data() + std::size_t{row} * image.width * 4, std::size_t{image.width} * 4);
+        }
+        g_hud_rects[i] = HudRect{.x = static_cast<float>(at[i][0]),
+                                 .y = static_cast<float>(at[i][1]),
+                                 .w = static_cast<float>(image.width),
+                                 .h = static_cast<float>(image.height)};
+    }
+    g_atlas_width = static_cast<float>(atlas.width);
+    g_hud_parsed = true;
+    return true;
+}
+
+bool menuArtLoaded() { return g_hud_art; }
+
+bool drawMenuPiece(ImDrawList* draw, MenuPiece piece, ImVec2 min, ImVec2 max, float scale) {
+    if (!g_hud_art) return false;
+    // Per piece: the glow margin around the visible panel and the 9-slice edge (0: drawn whole), in texture pixels.
+    struct Slice {
+        float glow;
+        float edge;
+    };
+    constexpr std::array<Slice, 16> kSlices = {{
+            {0, 28},   // CardNormal
+            {22, 50},  // CardSelected
+            {0, 28},   // CardReady
+            {0, 20},   // RowNormal
+            {16, 36},  // RowHighlight
+            {16, 0},   // BadgeReady
+            {0, 18},   // ArteRowNormal
+            {16, 34},  // ArteRowHighlight
+            {0, 16},   // TabNormal
+            {0, 16},   // TabActive
+            {0, 0},    // DirNeutral
+            {0, 0},    // DirUp
+            {0, 0},    // DirSide
+            {0, 0},    // DirDown
+            {0, 40},   // MenuPanel
+            {14, 0},   // MenuTitle
+    }};
+    const auto index = static_cast<std::size_t>(piece);
+    const Slice slice = kSlices[index];
+    const HudRect& r = g_hud_rects[static_cast<std::size_t>(HudPiece::MenuFirst) + index];
+    const float glow = slice.glow * scale;
+    const ImVec2 a(min.x - glow, min.y - glow);
+    const ImVec2 b(max.x + glow, max.y + glow);
+    const auto texture = static_cast<ImTextureID>(g_faces_texture);
+    const auto uv = [&](float x, float y) { return ImVec2((r.x + x) / g_atlas_width, (r.y + y) / g_atlas_height); };
+    if (slice.edge <= 0.0f) {
+        draw->AddImage(texture, a, b, uv(0, 0), uv(r.w, r.h));
+        return true;
+    }
+    // Nine parts: corners at their size, edges and middle stretched.
+    const float e = std::min({slice.edge * scale, (b.x - a.x) * 0.5f, (b.y - a.y) * 0.5f});
+    const std::array<float, 4> xs = {a.x, a.x + e, b.x - e, b.x};
+    const std::array<float, 4> ys = {a.y, a.y + e, b.y - e, b.y};
+    const std::array<float, 4> us = {0.0f, slice.edge, r.w - slice.edge, r.w};
+    const std::array<float, 4> vs = {0.0f, slice.edge, r.h - slice.edge, r.h};
+    for (std::size_t row = 0; row < 3; ++row) {
+        for (std::size_t col = 0; col < 3; ++col) {
+            draw->AddImage(texture, ImVec2(xs[col], ys[row]), ImVec2(xs[col + 1], ys[row + 1]), uv(us[col], vs[row]),
+                           uv(us[col + 1], vs[row + 1]));
+        }
+    }
+    return true;
 }
 
 bool versusFaceLoaded(std::uint32_t character) {
@@ -1337,14 +1500,13 @@ bool drawFaceDisc(ImDrawList* draw, ImVec2 centre, float radius, std::uint32_t c
     // The atlas holds portraits 00..09 side by side (portrait = character - 1), each 152x104. The circle shows a
     // 100x100 square around the face; the face's horizontal centre in each picture, measured from the art.
     constexpr std::array<float, 10> kFaceCentreX = {88, 70, 78, 72, 74, 64, 82, 70, 70, 78};
-    constexpr float kCount = 10.0f;
     constexpr float kWidth = 152.0f;
     constexpr float kSide = 100.0f;
     const std::uint32_t face = character - 1;
     const float left = std::clamp(kFaceCentreX[face] - kSide * 0.5f, 0.0f, kWidth - kSide);
-    const float u0 = (static_cast<float>(face) + left / kWidth) / kCount;
-    const float u1 = (static_cast<float>(face) + (left + kSide) / kWidth) / kCount;
-    const float v1 = kSide / 104.0f;
+    const float u0 = (static_cast<float>(face) * kWidth + left) / g_atlas_width;
+    const float u1 = (static_cast<float>(face) * kWidth + left + kSide) / g_atlas_width;
+    const float v1 = kSide / g_atlas_height;
     const ImVec2 uv0(mirrored ? u1 : u0, 0.0f);
     const ImVec2 uv1(mirrored ? u0 : u1, v1);
     draw->AddImageRounded(static_cast<ImTextureID>(g_faces_texture), ImVec2(centre.x - radius, centre.y - radius),
@@ -1370,7 +1532,219 @@ void drawGear(ImDrawList* draw, ImVec2 centre, float r, int teeth, float depth, 
 
 }  // namespace
 
+namespace {
+
+// A HUD piece with its top-left at design point (x, y) of a 1920x1080 screen, x measured from the player's own side
+// (`left`: P1); P2's pieces are mirrored. Only the part from the piece's left edge to `frac` of its width is drawn,
+// which is how the fills show HP and TP (their full end is the left edge, README).
+void hudPiece(ImDrawList* draw, HudPiece piece, float x, float y, float frac, bool left, float u, float width,
+              ImU32 tint = IM_COL32_WHITE) {
+    const HudRect& r = g_hud_rects[static_cast<std::size_t>(piece)];
+    const float shown = r.w * std::clamp(frac, 0.0f, 1.0f);
+    if (shown <= 0.0f) return;
+    const float atlas_w = g_atlas_width;
+    const float ua = r.x / atlas_w;
+    const float ub = (r.x + shown) / atlas_w;
+    const float v0 = r.y / g_atlas_height;
+    const float v1 = (r.y + r.h) / g_atlas_height;
+    const float x0 = left ? x * u : width - (x + shown) * u;
+    const ImVec2 p0(x0, y * u);
+    const ImVec2 p1(x0 + shown * u, (y + r.h) * u);
+    const auto texture = static_cast<ImTextureID>(g_faces_texture);
+    if (left) {
+        draw->AddImage(texture, p0, p1, ImVec2(ua, v0), ImVec2(ub, v1), tint);
+    } else {
+        draw->AddImage(texture, p0, p1, ImVec2(ub, v0), ImVec2(ua, v1), tint);
+    }
+}
+
+// A banner piece centred across the screen, its top at design y `top`, at `scale` of its size.
+void hudBanner(ImDrawList* draw, HudPiece piece, float top, float scale, float u, float width) {
+    const HudRect& r = g_hud_rects[static_cast<std::size_t>(piece)];
+    const float atlas_w = g_atlas_width;
+    const float w = r.w * scale * u;
+    const ImVec2 p0((width - w) * 0.5f, top * u);
+    const ImVec2 p1(p0.x + w, p0.y + r.h * scale * u);
+    draw->AddImage(static_cast<ImTextureID>(g_faces_texture), p0, p1, ImVec2(r.x / atlas_w, r.y / g_atlas_height),
+                   ImVec2((r.x + r.w) / atlas_w, (r.y + r.h) / g_atlas_height));
+}
+
+// That portrait as a square from `min` to `max`, mirrored when asked. False when it is not loaded.
+bool drawFaceSquare(ImDrawList* draw, ImVec2 min, ImVec2 max, std::uint32_t character, bool mirrored) {
+    if (!versusFaceLoaded(character)) return false;
+    constexpr std::array<float, 10> kFaceCentreX = {88, 70, 78, 72, 74, 64, 82, 70, 70, 78};
+    constexpr float kWidth = 152.0f;
+    constexpr float kSide = 100.0f;
+    const std::uint32_t face = character - 1;
+    const float left = std::clamp(kFaceCentreX[face] - kSide * 0.5f, 0.0f, kWidth - kSide);
+    const float u0 = (static_cast<float>(face) * kWidth + left) / g_atlas_width;
+    const float u1 = (static_cast<float>(face) * kWidth + left + kSide) / g_atlas_width;
+    const float v1 = kSide / g_atlas_height;
+    draw->AddImage(static_cast<ImTextureID>(g_faces_texture), min, max, ImVec2(mirrored ? u1 : u0, 0.0f),
+                   ImVec2(mirrored ? u0 : u1, v1));
+    return true;
+}
+
+// The match HUD drawn from the art pieces (assets/versus-hud): portrait frame, HP bar with its damage trail, TP bar,
+// AC gear, round dots and dial, control mode chip. Layout from the pack's 1920x1080 preview.
+void drawVersusTopBarArt(bool declined) {
+    constexpr int kGold = 0xd8b254;
+    constexpr int kGoldBright = 0xf6d682;
+    constexpr int kWhite = 0xf2f2f6;
+    constexpr int kPink = 0xff0c69;
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(display);
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+    if (ImGui::Begin("Versus top bar", nullptr, kFlags)) {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        ImFont* font = ImGui::GetFont();
+        Tox2PvpBackend& backend = pvpBackend();
+        const std::vector<PvpActorInfo> actors = pvpSnapshot();
+        const float u = display.y / 1080.0f;
+        const float delta = ImGui::GetIO().DeltaTime;
+        const ImU32 shadow = ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.85f));
+        // align: 0 starts the text at `at`, 0.5 centres it, 1 ends it there; `at.y` is the text's middle.
+        auto text = [&](float size, ImVec2 at, ImU32 color, const std::string& s, float align) {
+            const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, s.c_str());
+            const ImVec2 pos(at.x - extent.x * align, at.y - extent.y * 0.5f);
+            draw->AddText(font, size, ImVec2(pos.x + 2.0f * u, pos.y + 2.0f * u), shadow, s.c_str());
+            draw->AddText(font, size, pos, color, s.c_str());
+        };
+        for (int player = 0; player < 2; player++) {
+            const std::uint32_t slot = backend.playerSlot(player);
+            const auto found = std::find_if(actors.begin(), actors.end(), [slot](const PvpActorInfo& info) {
+                return !info.enemy && info.slot == slot;
+            });
+            const bool known = found != actors.end();
+            const std::uint32_t hp = known ? found->hp : 0u;
+            std::string name = known && found->character != 0 ? pvpCharacterName(found->character)
+                                                              : std::format("P{}", player + 1);
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+            g_bar_full[player] = std::max(g_bar_full[player], hp);
+            const float frac = std::clamp(static_cast<float>(hp) / static_cast<float>(std::max(g_bar_full[player], 1u)),
+                                          0.0f, 1.0f);
+            // The trail catches up with the bar half a bar per second after a hit; a refill takes it along at once.
+            float& trail = g_bar_trail[player];
+            trail = trail < frac ? frac : std::max(frac, trail - delta * 0.5f);
+            const bool left = player == 0;
+            auto sx = [&](float x) { return left ? x * u : display.x - x * u; };
+            const float align_out = left ? 0.0f : 1.0f;  // text that starts at the player's own side
+            const float align_in = left ? 1.0f : 0.0f;   // text that ends toward the middle
+
+            // Portrait in its frame (interior 11..139 of the 150 canvas).
+            hudPiece(draw, HudPiece::PortraitFrame, 36.0f, 36.0f, 1.0f, left, u, display.x);
+            {
+                const std::uint32_t character = known ? found->character : 0u;
+                const ImVec2 a(sx(left ? 47.0f : 175.0f), 47.0f * u);
+                const ImVec2 b(a.x + 128.0f * u, 175.0f * u);
+                if (!drawFaceSquare(draw, a, b, character, !left)) {
+                    text(34.0f * u, ImVec2((a.x + b.x) * 0.5f, 111.0f * u), ImGui::GetColorU32(rgb(kGold)),
+                         std::format("P{}", player + 1), 0.5f);
+                }
+            }
+            // HP: frame, then the damage trail, then the fill (pink when low).
+            hudPiece(draw, HudPiece::HpFrame, 196.0f, 42.0f, 1.0f, left, u, display.x);
+            hudPiece(draw, HudPiece::HpTrail, 196.0f, 42.0f, trail, left, u, display.x);
+            hudPiece(draw, frac <= 0.25f ? HudPiece::HpFillLow : HudPiece::HpFill, 196.0f, 42.0f, frac, left, u,
+                     display.x);
+            // TP: frame and fill, the value at its outer end.
+            const std::uint32_t tp = known ? found->tp : 0u;
+            const std::uint32_t tp_full = known ? found->tp_full : 0u;
+            const float tp_frac =
+                    tp_full != 0u ? std::clamp(static_cast<float>(tp) / static_cast<float>(tp_full), 0.0f, 1.0f) : 0.0f;
+            hudPiece(draw, HudPiece::TpFrame, 196.0f, 94.0f, 1.0f, left, u, display.x);
+            hudPiece(draw, HudPiece::TpFill, 196.0f, 94.0f, tp_frac, left, u, display.x);
+            text(16.0f * u, ImVec2(sx(212.0f), 109.0f * u), ImGui::GetColorU32(rgb(kWhite)), std::format("TP {}", tp),
+                 align_out);
+            // Name under the bars, HP at the bar's inner end.
+            text(26.0f * u, ImVec2(sx(360.0f), 146.0f * u), ImGui::GetColorU32(rgb(kWhite)), name, align_out);
+            const bool knocked_out = hp == 0 && known;
+            text(20.0f * u, ImVec2(sx(800.0f), 146.0f * u),
+                 ImGui::GetColorU32(knocked_out ? rgb(kPink) : rgb(kGoldBright)),
+                 knocked_out ? std::string("KO") : std::format("{} HP", hp), align_in);
+            // AC in the gear, centred at (110, 110) of the 220 canvas; the dim gear when it is spent.
+            if (known) {
+                hudPiece(draw, found->ac == 0 ? HudPiece::AcGearEmpty : HudPiece::AcGear, 124.0f, 116.0f, 1.0f, left, u,
+                         display.x);
+                const ImVec2 centre(sx(234.0f), 226.0f * u);
+                text(15.0f * u, ImVec2(centre.x, centre.y - 26.0f * u), ImGui::GetColorU32(rgb(kGold)), "AC", 0.5f);
+                text(44.0f * u, ImVec2(centre.x, centre.y + 8.0f * u),
+                     ImGui::GetColorU32(found->ac == 0 ? rgb(0x8a8494) : rgb(kGoldBright)),
+                     std::format("{}", found->ac), 0.5f);
+            }
+            // Control mode chip at the bottom corner: gold for 1.5 s after it changes. Only human players have one:
+            // the CPU opponent's controller index is 3.
+            if (known && found->pad <= 1u && found->control_mode >= 0) {
+                static std::array<int, 2> shown_mode{-1, -1};
+                static std::array<std::chrono::steady_clock::time_point, 2> changed_at{};
+                const auto now = std::chrono::steady_clock::now();
+                if (shown_mode[player] != found->control_mode) {
+                    if (shown_mode[player] >= 0) changed_at[player] = now;  // the first value seen is not a change
+                    shown_mode[player] = found->control_mode;
+                }
+                const char* label = found->control_mode == kControlAuto       ? "AUTO"
+                                    : found->control_mode == kControlSemiAuto ? "SEMI-AUTO"
+                                                                              : "MANUAL";
+                const bool lit = now - changed_at[player] < std::chrono::milliseconds(1500);
+                hudPiece(draw, HudPiece::ControlChip, 36.0f, 996.0f, 1.0f, left, u, display.x);
+                text(20.0f * u, ImVec2(sx(186.0f), 1022.0f * u),
+                     ImGui::GetColorU32(lit ? rgb(kGoldBright) : rgb(kWhite)), label, 0.5f);
+            }
+        }
+
+        // The round dial between the bars, each player's round dots by their bar's inner end, the result under it.
+        const float mid = display.x * 0.5f;
+        hudPiece(draw, HudPiece::RoundDial, mid / u - 180.0f, 30.0f, 1.0f, true, u, display.x);
+        constexpr std::array<const char*, 10> kRoman{"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
+        const std::uint32_t round = std::min<std::uint32_t>(pvpScore(0) + pvpScore(1), 9u);
+        text(15.0f * u, ImVec2(mid, 70.0f * u), ImGui::GetColorU32(rgb(kGold)), "ROUND", 0.5f);
+        text(34.0f * u, ImVec2(mid, 100.0f * u), ImGui::GetColorU32(rgb(kWhite)), kRoman[round], 0.5f);
+        if (pvpRounds() && !pvpTraining()) {  // training keeps no score
+            const std::uint32_t to_win = pvpRoundsToWin();
+            for (int player = 0; player < 2; player++) {
+                for (std::uint32_t i = 0; i < to_win; i++) {
+                    const float x = 744.0f - 58.0f * static_cast<float>(i);  // left edge of the 56 canvas
+                    hudPiece(draw, i < pvpScore(player) ? HudPiece::DotWon : HudPiece::DotOpen, x, 166.0f, 1.0f,
+                             player == 0, u, display.x);
+                }
+            }
+            // The result as Raven's banners: P1/P2 WINS at two thirds size, LEAVING THE BATTLE under it.
+            const bool p1 = pvpScore(0) >= to_win;
+            if (p1 || pvpScore(1) >= to_win) {
+                hudBanner(draw, p1 ? HudPiece::BannerP1Wins : HudPiece::BannerP2Wins, 250.0f, 0.66f, u, display.x);
+                if (declined) hudBanner(draw, HudPiece::BannerLeaving, 440.0f, 0.4f, u, display.x);
+            }
+        }
+        // The forfeit hold (L3 + R3, 2 s) on the holder's side, above the control chip.
+        for (std::uint32_t player = 0; player < 2; ++player) {
+            const float hold = forfeitHold(player);
+            if (hold <= 0.0f) continue;
+            const bool left = player == 0;
+            constexpr float kBarY = 900.0f;
+            hudPiece(draw, HudPiece::ForfeitBg, 36.0f, kBarY, 1.0f, left, u, display.x);
+            if (hold >= 1.0f) {
+                hudPiece(draw, HudPiece::ForfeitFull, 22.0f, kBarY - 14.0f, 1.0f, left, u, display.x);
+            } else {
+                hudPiece(draw, HudPiece::ForfeitFill, 36.0f, kBarY, hold, left, u, display.x);
+            }
+            text(18.0f * u, ImVec2(left ? 46.0f * u : display.x - 46.0f * u, (kBarY - 18.0f) * u),
+                 ImGui::GetColorU32(rgb(kWhite)), "HOLD L3 + R3 TO FORFEIT", left ? 0.0f : 1.0f);
+        }
+    }
+    ImGui::End();
+}
+
+}  // namespace
+
 void drawVersusTopBar(bool declined) {
+    if (g_hud_art) {
+        drawVersusTopBarArt(declined);
+        return;
+    }
     // Clockwork style (versus-hud-concept-clockwork): gear-framed medallions in the top corners, segmented silver
     // bars angled toward a round emblem in the middle, TP gauges at the bottom corners. Sizes are in the concept's
     // units, a 1600x900 screen; x is measured from the player's own side.
@@ -1711,6 +2085,37 @@ void drawRematchPrompt(const std::array<int, 2>& choice, const std::array<bool, 
 
 void drawRoundBanner(const char* text) {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
+    // Raven's banners when the art is loaded: ROUND I..V (FINAL ROUND when both are one round from the set), FIGHT!,
+    // K.O. Anything else falls back to the drawn text.
+    if (g_hud_art) {
+        std::optional<HudPiece> piece;
+        const std::string_view shown(text);
+        if (shown == "FIGHT!") {
+            piece = HudPiece::BannerFight;
+        } else if (shown == "K.O.") {
+            piece = HudPiece::BannerKo;
+        } else if (shown.starts_with("ROUND ")) {
+            const std::uint32_t to_win = pvpRoundsToWin();
+            const int round = std::atoi(text + 6);
+            if (to_win > 1 && pvpScore(0) == to_win - 1 && pvpScore(1) == to_win - 1) {
+                piece = HudPiece::BannerFinalRound;
+            } else if (round >= 1 && round <= 5) {
+                piece = static_cast<HudPiece>(static_cast<int>(HudPiece::BannerRound1) + round - 1);
+            }
+        }
+        if (piece) {
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(display);
+            constexpr ImGuiWindowFlags kArtFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+            if (ImGui::Begin("Round banner", nullptr, kArtFlags)) {
+                hudBanner(ImGui::GetWindowDrawList(), *piece, 390.0f, 1.0f, display.y / 1080.0f, display.x);
+            }
+            ImGui::End();
+            return;
+        }
+    }
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(display);
     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |

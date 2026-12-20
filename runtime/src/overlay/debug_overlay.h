@@ -15,6 +15,8 @@
 #include <chrono>
 #include <cstdint>
 #include <future>
+#include <tuple>
+#include <map>
 
 #include "core/game_faces.h"
 #include "core/game_mode.h"
@@ -103,6 +105,16 @@ private:
     void applyTrainingDefaults();
     // Local VS's fixed rules, set without the rules screen.
     void applyLocalVsDefaults();
+    // The rounds prompt, once per frame while it is open; true while it is.
+    bool updateRoundsPrompt();
+    // Starts reading the arte catalog from the install (once), and takes it when it is ready.
+    void pollArteCatalog();
+    // Opens the arte select for the fighters picked on `model`; false when there is no catalog to pick from.
+    bool openArteSelect(const LocalVsModel& model);
+    // The arte select, once per frame while it is open; true while it is.
+    bool updateArteSelect();
+    // Writes the answered artes into the fighters' records (after the picks are applied).
+    void writeChosenArtes();
     // Opens the fighter select (Local VS or Training, by training_), as F6 does in the field.
     void openLocalVsSelect();
     // Stand and Guard press player 2's port during a training duel; the script ends with the duel.
@@ -162,7 +174,32 @@ private:
     TrainingBehaviour training_behaviour_ = TrainingBehaviour::Stand;  // what the opponent does now
     // The duel running now is a training one: player 2's port is scripted while it lasts.
     bool training_duel_ = false;
-    std::uint32_t local_vs_rounds_to_win_ = 3;  // the rules page's Rounds, set when the match starts
+    std::uint32_t local_vs_rounds_to_win_ = 3;  // from the rounds prompt (3: best of 5, the default)
+    // The rounds prompt before the fighters: 0 Best of 5, 1 Best of 3; empty once answered.
+    std::optional<int> rounds_prompt_;
+    // The arte select between the fighters and the match (Local VS only). Each player's artes per arte button
+    // direction (neutral, up, side, down; 0 none), one set per weapon for Ludger (dual swords, hammer, guns).
+    struct ArtePick {
+        std::uint32_t character = 0;
+        int tab = 0;
+        int row = 0;
+        bool ready = false;
+        int loadout = 0;  // 0..2, L2/R2
+        std::array<std::array<std::uint16_t, 4>, 3> slots{};
+        std::uint16_t shoulders = 0;  // L1/R1/L2/R2 held last frame, for presses
+    };
+    using ArteSets = std::array<std::array<std::uint16_t, 4>, 3>;
+    // The saved loadouts (localvs-artes.txt): per player, character and loadout, and each player's last loadout.
+    std::map<std::tuple<int, std::uint32_t, int>, ArteSets> arte_loadouts_;
+    std::map<std::pair<int, std::uint32_t>, int> arte_last_loadout_;
+    bool arte_loadouts_read_ = false;
+    void readArteLoadouts();
+    void saveArteLoadouts() const;
+    std::optional<std::array<ArtePick, 2>> arte_select_;
+    std::optional<std::array<ArtePick, 2>> artes_chosen_;  // answered; written once the picks are applied
+    std::optional<ArteCatalog> arte_catalog_;
+    std::future<std::optional<ArteCatalog>> arte_loading_;
+    bool arte_started_ = false;
     // Local VS asked for a battle: the 1v1 match starts once the battle has run for a moment (renderer's thread).
     bool auto_match_pending_ = false;
     std::optional<std::chrono::steady_clock::time_point> auto_match_battle_since_;

@@ -1957,6 +1957,10 @@ bool acProbeWanted() {
     return wanted;
 }
 
+// Attacks each player has made: one each time their AC goes down (every attack and arte spends AC). Combo scaling
+// counts attacks with it, so all hits of one multi-hit arte are scaled alike.
+std::array<std::uint32_t, 2> g_attacks{};
+
 // Versus combo damage scaling (core/combo_scaling.h): a design draft under test, so only with TOX2_COMBO_SCALING=1.
 bool comboScalingWanted() {
     static const bool wanted = [] {
@@ -2813,12 +2817,18 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     // (after a rematch it keeps the last round's count until the next hit).
                     static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> lastHitAt{};
                     const bool hit = tox2::pvpLocalVsDuel() && lastHp[k] != 0u && hp != 0u && hp < lastHp[k];
-                    std::uint32_t combo_hit = 0u;  // which hit of the combo this is, 1 for a new combo
+                    std::uint32_t combo_hit = 0u;     // which hit of the combo this is, 1 for a new combo
+                    std::uint32_t combo_attack = 0u;  // which attack of the combo landed it, 1 for the first
+                    static std::array<std::uint32_t, tox2::kPvpPartySlots> comboFirstAttack{};
                     if (hit) {
                         const auto hit_at = std::chrono::steady_clock::now();
                         const bool fresh = hit_at - lastHitAt[k] > std::chrono::seconds(3);
                         lastHitAt[k] = hit_at;
                         combo_hit = fresh ? 1u : std::max(g_combo_hits, 1u);
+                        // The attacker is the other player of the 1v1.
+                        const std::uint32_t attacker = k == tox2::pvpPlayer1Slot() ? 1u : 0u;
+                        if (fresh) comboFirstAttack[k] = g_attacks[attacker];
+                        combo_attack = g_attacks[attacker] - comboFirstAttack[k] + 1u;
                         // TP back for the fighter being comboed, less with each hit; up to their max TP (+0x28).
                         const std::uint32_t tp_now = tox2Read32(base, status + 0x14u);
                         const std::uint32_t tp_max = tox2Read32(base, status + 0x28u);
@@ -2839,10 +2849,11 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         }
                     }
                     if (hit && comboScalingWanted()) {
-                        const std::uint32_t combo_percent = tox2::comboDamagePercent(combo_hit);
+                        // Scaled by attack, not by hit (RaeveinFG, 2026-12-20): a 6-hit arte is one step.
+                        const std::uint32_t combo_percent = tox2::comboDamagePercent(combo_attack);
                         const std::uint32_t want = tox2::scaledHpAfterHit(lastHp[k], hp, combo_percent);
-                        tox2::logInfo("PVP: combo hit {} on slot {}: damage {} -> {} ({}%)", combo_hit, k,
-                                      lastHp[k] - hp, lastHp[k] - want, combo_percent);
+                        tox2::logInfo("PVP: combo hit {} (attack {}) on slot {}: damage {} -> {} ({}%)", combo_hit,
+                                      combo_attack, k, lastHp[k] - hp, lastHp[k] - want, combo_percent);
                         // Research (resistances): the nine 100.0 floats at +0xd0 and the words after them, per hit.
                         std::string words;
                         for (std::uint32_t o = 0xd0u; o < 0x140u; o += 4u)
@@ -2888,6 +2899,8 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     partyHp[k] = hp;
                     partyTp[k] = tp <= 9999u ? tp : 0u;
                     partyAc[k] = tox2Read32(base, status + 0x18u);
+                    if (k == tox2::pvpPlayer1Slot()) tox2::setOutOfAc(0, partyAc[k] == 0u);
+                    if (k == tox2::pvpPlayer2Slot()) tox2::setOutOfAc(1, partyAc[k] == 0u);
                     if (const std::uint32_t character = tox2Read32(base, status + 0x08u);
                         character >= 1u && character <= 9u) {
                         partyTpFull[k] =
@@ -3315,19 +3328,83 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 // The weapon's AC does not go through +0x30: it lands in the ceiling (+0x6efc), which is the base AC
                 // plus one per held bonus (their count at +0x6f68). The base part is held to the limit, so an 8-AC
                 // weapon fights with 5 like any other; a held perfect-dodge bonus adds its 1.
+                // Local VS balance (RaeveinFG, 2026-12-20): AC refills 1 at a time. The game refills AC to the
+                // ceiling at once when a fighter stops attacking, so the ceiling is held `refillShort` below the
+                // allowed AC: it drops to the AC left whenever AC is spent, and rises by 1 every kAcRefillStep once
+                // the AC has caught up with it. Bonuses still add at once (they raise `allowed`).
+                // Refill speed (RaeveinFG): standing still 1 AC per 0.4 s, moving 1 per 3.6 s. Checked every
+                // kAcRefillStep; a point needs kAcPointCredit, each check earns the standing or moving credit.
+                constexpr auto kAcRefillStep = std::chrono::milliseconds(200);
+                constexpr std::uint32_t kAcPointCredit = 180u;
+                constexpr std::uint32_t kAcStandingCredit = 90u;  // 2 checks: 0.4 s
+                constexpr std::uint32_t kAcMovingCredit = 10u;    // 18 checks: 3.6 s
+                // Emptying the gear costs extra (RaeveinFG, 2026-12-20): the refill starts twice as late.
+                // First check 0.6 s after emptying: standing, the first point comes at 0.8 s, twice the 0.4 s.
+                constexpr auto kAcEmptyDelay = std::chrono::milliseconds(600);
+                static std::array<std::uint32_t, 2> refillShort{};
+                static std::array<std::uint32_t, 2> refillCredit{};
+                static std::array<std::array<float, 2>, 2> refillAt{};  // position at the last refill step
+                constexpr float kAcStillDistance = 8.0f;  // moved less than this in a check: standing still
+                // How far player `j` moved since the last call for them, which also records where they are now.
+                const auto movedSince = [&](std::uint32_t j) {
+                    const std::uint32_t self = slotBase + players[j] * kSlotStride;
+                    const float x = std::bit_cast<float>(tox2Read32(base, self + 0xe8u));
+                    const float z = std::bit_cast<float>(tox2Read32(base, self + 0xf0u));
+                    const float dx = x - refillAt[j][0];
+                    const float dz = z - refillAt[j][1];
+                    refillAt[j] = {x, z};
+                    return std::sqrt(dx * dx + dz * dz);
+                };
+                static std::array<std::uint32_t, 2> refillOwner{};
+                static std::array<std::chrono::steady_clock::time_point, 2> refillNext{};
+                const auto refillNow = std::chrono::steady_clock::now();
+                static std::array<std::uint32_t, 2> acSeen{};
                 for (std::uint32_t j = 0; j < 2u; j++) {
                     if (acOwner[j] == 0u) continue;
+                    // An attack: AC went down since the last frame (Infinite AC puts it back below, after this).
+                    if (const std::uint32_t now_ac = tox2Read32(base, acOwner[j] + 0x18u); now_ac < acSeen[j]) {
+                        ++g_attacks[j];
+                    }
                     const std::uint32_t bonuses = tox2Read32(base, acOwner[j] + 0x6f68u);
                     const std::uint32_t allowed = maxAc[j] + std::min(bonuses, 16u) + dodgeHeld[j];
+                    std::uint32_t target = allowed;
+                    if (tox2::pvpLocalVsDuel() && !infinite_ac) {
+                        if (refillOwner[j] != acOwner[j]) {
+                            refillOwner[j] = acOwner[j];
+                            refillShort[j] = 0u;
+                        }
+                        const std::uint32_t ac = tox2Read32(base, acOwner[j] + 0x18u);
+                        const std::uint32_t held = allowed - std::min(refillShort[j], allowed);
+                        if (ac < held) {
+                            refillShort[j] = allowed - ac;  // spent: the refill starts from what is left
+                            refillCredit[j] = 0u;
+                            movedSince(j);
+                            refillNext[j] = refillNow + (ac == 0u ? kAcEmptyDelay : kAcRefillStep);
+                        } else if (refillShort[j] > 0u && refillNow >= refillNext[j]) {
+                            // The distance moved since the last check decides standing or moving.
+                            refillNext[j] = refillNow + kAcRefillStep;
+                            refillCredit[j] += movedSince(j) > kAcStillDistance ? kAcMovingCredit : kAcStandingCredit;
+                        }
+                        if (refillCredit[j] >= kAcPointCredit && refillShort[j] > 0u) {
+                            // The game refills only while the fighter stands still, so the point is given here.
+                            refillCredit[j] = 0u;
+                            --refillShort[j];
+                            const std::uint32_t raised = allowed - std::min(refillShort[j], allowed);
+                            tox2Write32(base, acOwner[j] + 0x6efcu, raised);
+                            if (ac < raised) tox2Write32(base, acOwner[j] + 0x18u, std::min(ac + 1u, raised));
+                        }
+                        target = allowed - std::min(refillShort[j], allowed);
+                    }
                     // Local VS also raises it: a weapon with less AC than the rule (Jude's first gauntlets give 5)
                     // still fights with the rule's max.
                     const std::uint32_t ceiling = tox2Read32(base, acOwner[j] + 0x6efcu);
-                    if (ceiling > allowed || (tox2::pvpLocalVsDuel() && ceiling < allowed))
-                        tox2Write32(base, acOwner[j] + 0x6efcu, allowed);
-                    if (tox2Read32(base, acOwner[j] + 0x18u) > allowed) tox2Write32(base, acOwner[j] + 0x18u, allowed);
+                    if (ceiling > target || (tox2::pvpLocalVsDuel() && ceiling < target))
+                        tox2Write32(base, acOwner[j] + 0x6efcu, target);
+                    if (tox2Read32(base, acOwner[j] + 0x18u) > target) tox2Write32(base, acOwner[j] + 0x18u, target);
                     // Infinite AC (Training): AC is kept at the most it can be.
                     if (infinite_ac && tox2Read32(base, acOwner[j] + 0x18u) < allowed)
                         tox2Write32(base, acOwner[j] + 0x18u, allowed);
+                    acSeen[j] = tox2Read32(base, acOwner[j] + 0x18u);
                 }
                 const bool limited = acOwner[0] != 0u || acOwner[1] != 0u;
                 tox2::setMaxAcChanged(limited);
@@ -3335,7 +3412,8 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 // bonus AC past the game's 3. The game still allows fewer bonuses than the max AC, so AC tops out at
                 // twice the max.
                 tox2_pvp_guard_ac_off = limited ? 1u : 0u;
-                tox2_pvp_crit_ac_uncapped = limited ? 1u : 0u;
+                // Local VS keeps the game's cap of 3 (RaeveinFG, 2026-12-20: frequent crits made combos endless).
+                tox2_pvp_crit_ac_uncapped = limited && !tox2::pvpLocalVsDuel() ? 1u : 0u;
                 // Perfect dodge (Jude's Snap Pivot) earns +1 AC, which the game does not give. The game has no flag
                 // the mod knows for it, so it is seen from positions: the dodge puts the fighter behind the
                 // opponent, turning its angle around the opponent by more than 135 degrees within 0.3 s at fighting

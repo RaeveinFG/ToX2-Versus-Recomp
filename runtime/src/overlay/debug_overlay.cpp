@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <span>
+#include <sstream>
 #include <system_error>
 #include <optional>
 
@@ -36,24 +38,19 @@ constexpr float kBaseFontSize = 13.0f;
 // The Local VS screen draws text from 23 to 58 px at 1080p; one large raster keeps it sharp when scaled down.
 constexpr float kLocalVsFontPixels = 64.0f;
 
-// A font from the Windows font folder, or null when it is not there.
-ImFont* addSystemFont(const char* file, float pixels) {
-#ifdef _WIN32
-    const char* windir = std::getenv("WINDIR");  // NOLINT(concurrency-mt-unsafe): read once at startup
-    if (windir == nullptr) return nullptr;
-    const std::filesystem::path path = std::filesystem::path(windir) / "Fonts" / file;
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(path, ec)) return nullptr;
+#include "overlay/versus_fonts.inc"
+
+// One of the embedded menu fonts (Raven's pick, SIL Open Font License), at `pixels`. The atlas does not own the bytes.
+ImFont* addEmbeddedFont(std::span<const unsigned char> bytes, float pixels) {
     ImFontConfig config;
     config.OversampleH = 1;
     config.OversampleV = 1;
-    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path.string().c_str(), pixels, &config);
-#else
-    (void)file;
-    (void)pixels;
-    return nullptr;
-#endif
+    config.FontDataOwnedByAtlas = false;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): ImGui takes a mutable pointer and does not write it
+    void* data = const_cast<unsigned char*>(bytes.data());
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes.size()), pixels, &config);
 }
+
 constexpr float kMinDeltaTime = 1e-4f;
 constexpr float kMaxDeltaTime = 0.1f;
 constexpr float kFirstDeltaTime = 1.0f / 60.0f;
@@ -343,8 +340,10 @@ const char* DebugOverlay::setUpContext() {
     font_config.SizePixels = std::round(kBaseFontSize * scale);
     io.Fonts->AddFontDefault(&font_config);
     // The default font stays the overlay's own (added first); the Local VS screen draws with these large ones.
-    local_vs_fonts_.regular = addSystemFont("segoeui.ttf", std::round(kLocalVsFontPixels * scale));
-    local_vs_fonts_.bold = addSystemFont("segoeuib.ttf", std::round(kLocalVsFontPixels * scale));
+    // Raven's menu fonts: Inter for text, Cinzel Bold for page titles.
+    local_vs_fonts_.regular = addEmbeddedFont(kFontInterRegular, std::round(kLocalVsFontPixels * scale));
+    local_vs_fonts_.bold = addEmbeddedFont(kFontInterSemiBold, std::round(kLocalVsFontPixels * scale));
+    local_vs_fonts_.title = addEmbeddedFont(kFontCinzelBold, std::round(kLocalVsFontPixels * scale));
     if (overlay_platform::usesPointCoordinates()) {
         // Layout stays in points; the atlas is rasterised at the framebuffer's pixel density.
         io.FontGlobalScale = 1.0f / scale;
@@ -679,6 +678,9 @@ void DebugOverlay::updateFlee() {
 void DebugOverlay::closeLocalVs() {
     local_vs_.reset();
     local_vs_rules_.reset();
+    rounds_prompt_.reset();
+    arte_select_.reset();
+    artes_chosen_.reset();
     training_setup_.reset();
     local_vs_open_.store(false, std::memory_order_relaxed);
     setPadHeldByOverlay(false);
@@ -771,6 +773,288 @@ void DebugOverlay::updateVersusEntry() {
                         field);
 }
 
+namespace {
+
+// The artes `character` can put on the arte button; Ludger's for weapon tab `tab` (0 dual swords, 1 hammer, 2 guns).
+std::vector<const ArteInfo*> artesFor(const ArteCatalog& catalog, std::uint32_t character, int tab) {
+    std::vector<const ArteInfo*> out;
+    if (character == 0 || character >= catalog.artes.size()) return out;
+    for (const ArteInfo& arte : catalog.artes[character]) {
+        if (character != kLudger || arte.weapon == tab + 1) out.push_back(&arte);
+    }
+    return out;
+}
+
+const ArteInfo* findArte(const ArteCatalog& catalog, std::uint32_t character, std::uint32_t attack) {
+    if (attack == 0 || character == 0 || character >= catalog.artes.size()) return nullptr;
+    for (const ArteInfo& arte : catalog.artes[character]) {
+        if (arte.attack == attack) return &arte;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+void DebugOverlay::pollArteCatalog() {
+    if (!arte_started_) {
+        arte_started_ = true;
+        if (const auto usrdir = gameUsrdir()) {
+            arte_loading_ = std::async(std::launch::async, [dir = *usrdir] { return loadArteCatalog(dir); });
+        } else {
+            logInfo("LOCALVS: no game install found, no arte select");
+        }
+    }
+    if (!arte_catalog_ && arte_loading_.valid() &&
+        arte_loading_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        arte_catalog_ = arte_loading_.get();
+        if (arte_catalog_) {
+            std::size_t total = 0;
+            for (const auto& list : arte_catalog_->artes) total += list.size();
+            logInfo("LOCALVS: {} artes read for the arte select", total);
+        } else {
+            logInfo("LOCALVS: the arte database could not be read, no arte select");
+        }
+    }
+}
+
+namespace {
+constexpr const char* kArteLoadoutFile = "localvs-artes.txt";
+}  // namespace
+
+void DebugOverlay::readArteLoadouts() {
+    if (arte_loadouts_read_) return;
+    arte_loadouts_read_ = true;
+    // Lines: "loadout <player> <character> <loadout> <12 hex attack numbers: 3 sets of 4>" and
+    // "last <player> <character> <loadout>".
+    std::ifstream file(kArteLoadoutFile);
+    std::string line_text;
+    while (std::getline(file, line_text)) {
+        // One entry per line; a bad line (or the "#" comment at the top) is skipped, not the rest of the file.
+        std::istringstream line(line_text);
+        std::string kind;
+        int player = 0;
+        std::uint32_t character = 0;
+        int loadout = 0;
+        if (!(line >> kind >> player >> character >> loadout) || player < 0 || player > 1) continue;
+        if (kind == "last") {
+            arte_last_loadout_[{player, character}] = std::clamp(loadout, 0, 2);
+            continue;
+        }
+        ArteSets sets{};
+        for (auto& set : sets) {
+            for (auto& slot : set) {
+                unsigned value = 0;
+                line >> std::hex >> value;
+                slot = static_cast<std::uint16_t>(value);
+            }
+        }
+        if (!line) continue;
+        if (kind == "loadout") arte_loadouts_[{player, character, std::clamp(loadout, 0, 2)}] = sets;
+    }
+}
+
+void DebugOverlay::saveArteLoadouts() const {
+    std::ofstream file(kArteLoadoutFile, std::ios::trunc);
+    file << "# Local VS arte loadouts, written by the game.\n";
+    for (const auto& [key, sets] : arte_loadouts_) {
+        file << std::format("loadout {} {} {}", std::get<0>(key), std::get<1>(key), std::get<2>(key));
+        for (const auto& set : sets) {
+            for (const std::uint16_t slot : set) file << std::format(" {:x}", slot);
+        }
+        file << '\n';
+    }
+    for (const auto& [key, loadout] : arte_last_loadout_) {
+        file << std::format("last {} {} {}\n", key.first, key.second, loadout);
+    }
+}
+
+bool DebugOverlay::openArteSelect(const LocalVsModel& model) {
+    pollArteCatalog();
+    if (!arte_catalog_) return false;
+    std::array<ArtePick, 2> picks{};
+    for (int player = 0; player < 2; ++player) {
+        ArtePick& pick = picks[static_cast<std::size_t>(player)];
+        pick.character = model.pick(player).character;
+        // Each set starts from what the record holds now: the active set, or Ludger's set for each weapon.
+        for (std::size_t set = 0; set < (pick.character == kLudger ? kLudgerWeaponCount : 1u); ++set) {
+            const std::uint32_t offset =
+                    pick.character == kLudger ? ludgerArteSet(static_cast<LudgerWeapon>(set)) + 4 : kActiveArteSet + 4;
+            if (const auto words = readCharacterWords(pick.character, offset, 4)) {
+                for (std::size_t i = 0; i < 4 && i < words->size(); ++i) {
+                    pick.slots[set][i] = static_cast<std::uint16_t>((*words)[i]);
+                }
+            }
+        }
+    }
+    // Each player starts on their last loadout for the character, when one was saved.
+    readArteLoadouts();
+    for (int player = 0; player < 2; ++player) {
+        ArtePick& pick = picks[static_cast<std::size_t>(player)];
+        if (const auto last = arte_last_loadout_.find({player, pick.character}); last != arte_last_loadout_.end()) {
+            pick.loadout = last->second;
+        }
+        if (const auto saved = arte_loadouts_.find({player, pick.character, pick.loadout});
+            saved != arte_loadouts_.end()) {
+            pick.slots = saved->second;
+        }
+        pick.shoulders = 0xffff;  // shoulder buttons already held act only after a new press
+    }
+    // Training: one player picks both fighters, so only P1 sets artes; the opponent keeps theirs.
+    if (training_) picks[1].ready = true;
+    arte_select_ = picks;
+    local_vs_inputs_ = {};  // the button that readied the fighters acts here only after a new press
+    logInfo("LOCALVS: arte select open");
+    return true;
+}
+
+bool DebugOverlay::updateArteSelect() {
+    if (!arte_select_ || !arte_catalog_) return false;
+    const std::array<SelectSample, 2> samples = sampleSelectPads();
+    for (std::uint32_t port = 0; port < 2; ++port) {
+        if (training_ && port == 1) continue;  // the Training opponent's half is not picked
+        ArtePick& pick = (*arte_select_)[port];
+        const bool ludger = pick.character == kLudger;
+        const int first_slot = ludger ? 1 : 0;
+        // L1/R1: Ludger's weapon tab. L2/R2: the loadout (the open one is kept, the next one opens as saved).
+        {
+            const PadPortState pad = pollHostPad(port);
+            const PadButtons buttons = pad.connected ? padSampleFromState(pad).buttons : 0;
+            const auto held = static_cast<std::uint16_t>(((buttons & padButtonBit(PadButton::L1)) != 0 ? 1 : 0) |
+                                                         ((buttons & padButtonBit(PadButton::R1)) != 0 ? 2 : 0) |
+                                                         ((buttons & padButtonBit(PadButton::L2)) != 0 ? 4 : 0) |
+                                                         ((buttons & padButtonBit(PadButton::R2)) != 0 ? 8 : 0));
+            const std::uint16_t pressed = pick.shoulders == 0xffff ? 0 : held & ~pick.shoulders;
+            pick.shoulders = held;
+            if (!pick.ready && ludger && (pressed & 3) != 0) pick.tab = (pick.tab + ((pressed & 2) != 0 ? 1 : 2)) % 3;
+            if (!pick.ready && (pressed & 12) != 0) {
+                arte_loadouts_[{static_cast<int>(port), pick.character, pick.loadout}] = pick.slots;
+                pick.loadout = (pick.loadout + ((pressed & 8) != 0 ? 1 : 2)) % 3;
+                if (const auto saved = arte_loadouts_.find({static_cast<int>(port), pick.character, pick.loadout});
+                    saved != arte_loadouts_.end()) {
+                    pick.slots = saved->second;
+                }
+            }
+        }
+        for (const SelectAction action : local_vs_inputs_[port].update(samples[port], SelectInput::Clock::now())) {
+            if (pick.ready) {
+                if (action == SelectAction::Back) pick.ready = false;
+                continue;
+            }
+            if (action == SelectAction::Up) {
+                pick.row = std::max(0, pick.row - 1);
+            } else if (action == SelectAction::Down) {
+                pick.row = std::min(first_slot + 3, pick.row + 1);
+            } else if (action == SelectAction::Left || action == SelectAction::Right) {
+                const int step = action == SelectAction::Right ? 1 : -1;
+                if (ludger && pick.row == 0) {
+                    pick.tab = (pick.tab + step + 3) % 3;
+                    continue;
+                }
+                // The choices: none, then the character's artes (Ludger: the open tab's weapon).
+                const std::vector<const ArteInfo*> list = artesFor(*arte_catalog_, pick.character, pick.tab);
+                std::uint16_t& slot =
+                        pick.slots[ludger ? static_cast<std::size_t>(pick.tab) : 0][pick.row - first_slot];
+                const auto at = std::find_if(list.begin(), list.end(),
+                                             [&](const ArteInfo* arte) { return arte->attack == slot; });
+                const int count = static_cast<int>(list.size()) + 1;
+                const int index = at == list.end() ? 0 : static_cast<int>(at - list.begin()) + 1;
+                const int next = (index + step + count) % count;
+                slot = next == 0 ? 0 : list[static_cast<std::size_t>(next - 1)]->attack;
+            } else if (action == SelectAction::Accept) {
+                pick.ready = true;
+            } else if (action == SelectAction::Back) {
+                // Back to the fighters for both players; their picks stay.
+                arte_select_.reset();
+                if (local_vs_) local_vs_->unready();
+                local_vs_inputs_ = {};
+                logInfo("LOCALVS: back from the arte select to the fighters");
+                return true;
+            }
+        }
+    }
+    if ((*arte_select_)[0].ready && (*arte_select_)[1].ready) {
+        for (int player = 0; player < 2; ++player) {
+            const ArtePick& pick = (*arte_select_)[static_cast<std::size_t>(player)];
+            arte_loadouts_[{player, pick.character, pick.loadout}] = pick.slots;
+            arte_last_loadout_[{player, pick.character}] = pick.loadout;
+        }
+        saveArteLoadouts();
+        artes_chosen_ = *arte_select_;
+        arte_select_.reset();
+        local_vs_inputs_ = {};
+        logInfo("LOCALVS: artes picked");
+        return false;
+    }
+    std::array<ArteSelectHalf, 2> halves;
+    for (std::size_t player = 0; player < 2; ++player) {
+        const ArtePick& pick = (*arte_select_)[player];
+        ArteSelectHalf& half = halves[player];
+        half.fighter = std::format("{}  \xc2\xb7  Loadout {}", characterName(pick.character), pick.loadout + 1);
+        if (pick.character == kLudger) half.tabs = {"Dual Swords", "Hammer", "Guns"};
+        half.tab = pick.tab;
+        half.row = pick.row;
+        half.ready = pick.ready;
+        const auto& set = pick.slots[pick.character == kLudger ? static_cast<std::size_t>(pick.tab) : 0];
+        for (std::size_t i = 0; i < 4; ++i) {
+            if (const ArteInfo* arte = findArte(*arte_catalog_, pick.character, set[i])) {
+                half.slots[i] = arte->name;
+                half.tp[i] = arte->tp;
+            } else if (set[i] != 0) {
+                half.slots[i] = std::format("Arte {:#x}", set[i]);
+            }
+        }
+    }
+    const DialogButtons buttons = dialogButtons();
+    drawArteSelect(halves, padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_);
+    return true;
+}
+
+void DebugOverlay::writeChosenArtes() {
+    if (!artes_chosen_) return;
+    for (std::size_t player = 0; player < 2; ++player) {
+        const ArtePick& pick = (*artes_chosen_)[player];
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> fields;
+        if (pick.character == kLudger) {
+            for (std::size_t set = 0; set < kLudgerWeaponCount; ++set) {
+                const std::uint32_t base = ludgerArteSet(static_cast<LudgerWeapon>(set)) + 4;
+                for (std::uint32_t i = 0; i < 4; ++i) fields.emplace_back(base + 4 * i, pick.slots[set][i]);
+            }
+        }
+        // The active set: what the weapon in hand uses (Ludger starts with his dual swords).
+        for (std::uint32_t i = 0; i < 4; ++i) fields.emplace_back(kActiveArteSet + 4 + 4 * i, pick.slots[0][i]);
+        const bool ok = writeCharacterFields(pick.character, fields, false);
+        logInfo("LOCALVS: P{} artes {}: {:#x} {:#x} {:#x} {:#x}", player + 1, ok ? "set" : "NOT set", pick.slots[0][0],
+                pick.slots[0][1], pick.slots[0][2], pick.slots[0][3]);
+    }
+    artes_chosen_.reset();
+}
+
+bool DebugOverlay::updateRoundsPrompt() {
+    if (!rounds_prompt_) return false;
+    const std::array<SelectSample, 2> samples = sampleSelectPads();
+    for (std::uint32_t port = 0; port < 2; ++port) {
+        for (const SelectAction action : local_vs_inputs_[port].update(samples[port], SelectInput::Clock::now())) {
+            if (action == SelectAction::Up || action == SelectAction::Down) {
+                *rounds_prompt_ ^= 1;
+            } else if (action == SelectAction::Back) {
+                logInfo("LOCALVS: left from the rounds prompt");
+                rounds_prompt_.reset();
+                closeLocalVs();
+                return true;
+            } else if (action == SelectAction::Accept) {
+                local_vs_rounds_to_win_ = *rounds_prompt_ == 1 ? 2u : 3u;
+                logInfo("LOCALVS: best of {}", local_vs_rounds_to_win_ * 2 - 1);
+                rounds_prompt_.reset();
+                local_vs_inputs_ = {};  // the button that answered acts on the fighters only after a new press
+                return false;
+            }
+        }
+    }
+    const DialogButtons buttons = dialogButtons();
+    drawRoundsPrompt(*rounds_prompt_, padButtonName(buttons.enter), padButtonName(buttons.back), local_vs_fonts_);
+    return true;
+}
+
 bool DebugOverlay::updateLocalVsRules() {
     if (!local_vs_rules_) return false;
     const std::array<SelectSample, 2> samples = sampleSelectPads();
@@ -807,15 +1091,16 @@ bool DebugOverlay::updateLocalVsRules() {
 }
 
 void DebugOverlay::applyLocalVsDefaults() {
-    // Full HP, 100% damage, normal TP, the AC limit on, no even stats (RaeveinFG, 2026-12-20). A match starts as best
-    // of 3; best of 5 is picked in the match HUD.
-    local_vs_rounds_to_win_ = 2;
+    // Full HP, 100% damage, normal TP, the AC limit on, no even stats (RaeveinFG, 2026-12-20). The rounds are asked
+    // first: Best of 5 is the default (online is always Best of 5), Best of 3 the short match. The prompt starts on
+    // the last answer.
+    rounds_prompt_ = local_vs_rounds_to_win_ == 2 ? 1 : 0;
     setPvpEvenStats(false);
     setPvpHpLimit(0);
     setPvpDamagePercent(100);
     setPvpInfiniteTp(false);
     setPvpAcLimit(true);
-    logInfo("LOCALVS: rules: best of 3, even stats off, full HP, damage 100%, TP normal, AC balance");
+    logInfo("LOCALVS: rules: even stats off, full HP, damage 100%, TP normal, AC balance");
 }
 
 void DebugOverlay::applyTrainingDefaults() {
@@ -990,7 +1275,10 @@ void DebugOverlay::updateLocalVs() {
     }
     if (!local_vs_) return;
     if (updateTrainingSetup()) return;
+    pollArteCatalog();
+    if (updateRoundsPrompt()) return;
     if (updateLocalVsRules()) return;
+    if (updateArteSelect()) return;
 
     // Each pad drives its own half: port 0 is P1, port 1 is P2 (--multi-pad order). The game sees neither while
     // the screen is up.
@@ -1023,20 +1311,24 @@ void DebugOverlay::updateLocalVs() {
             training_ = false;
             closeLocalVs();
         } else {
-            // No rules screen before the fighters: Back from the top row leaves Local VS.
-            logInfo("LOCALVS: left from the fighter select");
-            closeLocalVs();
+            // Back from the top row returns to the rounds prompt; Back there leaves Local VS.
+            logInfo("LOCALVS: back to the rounds prompt");
+            rounds_prompt_ = local_vs_rounds_to_win_ == 2 ? 1 : 0;
         }
         local_vs_inputs_ = {};
         return;
     }
     local_vs_->tick(LocalVsModel::Clock::now());
     if (local_vs_->started()) {
+        // The artes are set between the fighters and the match (Training too: P1 sets theirs, RaeveinFG).
+        if (!artes_chosen_ && openArteSelect(*local_vs_)) return;
         if (const std::optional<std::string> error = applyLocalVsPicks(*local_vs_)) {
             // Keep the picks; both players stay on the screen, no longer ready, and can try again.
             local_vs_status_ = *error;
             local_vs_->unready();
+            artes_chosen_.reset();
         } else {
+            writeChosenArtes();
             // Straight into the duel: the game's own start-battle command takes the fighters to the arena, and
             // the match starts there by itself. The HUD keeps the renderer drawing through the load.
             if (versusMode()) {
@@ -1126,7 +1418,9 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
         // that starts right after (the leader landed near enemies) is then a normal one, with its menu, not the duel.
         // Ending it while the battle still ran (at the full flee bar) made player 2 an ally and woke the arena's
         // enemy (2026-12-20).
-        if (takePvpFleeFinished() && rematch_declined_) flee_finished_seen_ = true;
+        // Training keeps the battle menu, so its flee is the player's own; it ends the duel the same way (2026-12-20:
+        // without this the duel stayed on for 15 minutes and Select in the field did nothing).
+        if (takePvpFleeFinished() && (rematch_declined_ || training_)) flee_finished_seen_ = true;
         if (flee_finished_seen_ && !pvpInBattle()) {
             logInfo("LOCALVS: the flee finished and the battle is gone, the Versus battle is over");
             flee_finished_seen_ = false;
@@ -1257,7 +1551,7 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
 }
 
 void DebugOverlay::destroyFaces() {
-    setVersusFaces(0, 0);
+    setVersusFaces(0, 0, 0);
     if (faces_descriptor_ != VK_NULL_HANDLE) ImGui_ImplVulkan_RemoveTexture(faces_descriptor_);
     faces_descriptor_ = VK_NULL_HANDLE;
     if (faces_view_ != VK_NULL_HANDLE) vkDestroyImageView(context_.device(), faces_view_, nullptr);
@@ -1287,7 +1581,13 @@ void DebugOverlay::updateFaces(VkCommandBuffer cmd) {
             logInfo("tox2: faces: no game install found, the HUD shows player tags");
             return;
         }
-        faces_loading_ = std::async(std::launch::async, [dir = *usrdir] { return loadFaceAtlas(dir); });
+        faces_loading_ = std::async(std::launch::async, [dir = *usrdir] {
+            std::optional<FaceAtlas> atlas = loadFaceAtlas(dir);
+            if (!atlas) atlas = FaceAtlas{.width = kFaceAtlasWidth, .height = 0, .rgba = {}, .present = 0};
+            const bool art = appendVersusHudArt(*atlas);
+            if (atlas->present == 0 && !art) atlas.reset();
+            return atlas;
+        });
         return;
     }
     if (!faces_loading_.valid() || faces_loading_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
@@ -1395,7 +1695,7 @@ void DebugOverlay::updateFaces(VkCommandBuffer cmd) {
             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     faces_staging_records_ = 0;
-    setVersusFaces(reinterpret_cast<std::uint64_t>(faces_descriptor_), atlas->present);
+    setVersusFaces(reinterpret_cast<std::uint64_t>(faces_descriptor_), atlas->present, atlas->height);
     logInfo("tox2: faces: {} portraits loaded from the game install", std::popcount(atlas->present));
 }
 

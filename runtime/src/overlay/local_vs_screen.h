@@ -1,8 +1,10 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "imgui.h"
 #include "overlay/local_vs_model.h"
@@ -13,6 +15,7 @@ namespace tox2 {
 struct LocalVsFonts {
     ImFont* regular = nullptr;
     ImFont* bold = nullptr;
+    ImFont* title = nullptr;  // page titles (Cinzel); null: bold
 };
 
 // The Local VS character select, full screen: P1's half on the left, P2's on the right, each driven by its own
@@ -25,6 +28,23 @@ void drawLocalVsScreen(const LocalVsModel& model, std::uint32_t rounds_to_win, c
 
 // The match rules page before the character select, drawn like the Local VS screen; either pad drives it.
 // Between ImGui::NewFrame and ImGui::Render.
+// One player's half of the arte select: the fighter, Ludger's weapon tabs (empty for everyone else), the arte on each
+// arte button direction with its TP cost (0 TP and an empty name: no arte), the selected row (tabs first when shown,
+// then the four directions) and whether the player is ready.
+struct ArteSelectHalf {
+    std::string fighter;
+    std::vector<std::string> tabs;
+    int tab = 0;
+    std::array<std::string, 4> slots;
+    std::array<int, 4> tp{};
+    int row = 0;
+    bool ready = false;
+};
+// The arte select between the fighters and the match: each player sets the artes on their arte button.
+void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_view enter, std::string_view back,
+                    const LocalVsFonts& fonts);
+// The Local VS rounds prompt shown before the fighters: Best of 5 (row 0, the default) or Best of 3 (row 1).
+void drawRoundsPrompt(int row, std::string_view enter, std::string_view back, const LocalVsFonts& fonts);
 void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::string_view back,
                       const LocalVsFonts& fonts);
 

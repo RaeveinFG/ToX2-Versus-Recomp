@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include "core/game_faces.h"
 #include "imgui.h"
 #include "overlay/local_vs_model.h"
 #include "overlay/overlay_model.h"
@@ -25,8 +26,37 @@ void drawPvpHud(const OverlayState& state);
 // between them. Its match settings are not shown: they are chosen before the battle.
 // declined: the players turned the rematch down; the bar says how to leave.
 void drawVersusTopBar(bool declined);
-// The characters' portraits as one texture laid out as core/game_faces.h's FaceAtlas; texture 0 until loaded.
-void setVersusFaces(std::uint64_t texture, std::uint32_t present);
+// The characters' portraits as one texture laid out as core/game_faces.h's FaceAtlas, with the match HUD pieces
+// below them when appendVersusHudArt added them; texture 0 until loaded. `height` is the texture's height.
+void setVersusFaces(std::uint64_t texture, std::uint32_t present, std::uint32_t height);
+// Adds the match HUD pieces (embedded PNGs) under the portraits in `atlas`, growing it. False when a piece could not
+// be decoded; the HUD is then drawn without them. Runs on any thread, before setVersusFaces hands the texture over.
+bool appendVersusHudArt(FaceAtlas& atlas);
+
+// Raven's menu pieces (assets/versus-menu, SPEC-drop1/3).
+enum class MenuPiece {
+    CardNormal,
+    CardSelected,
+    CardReady,
+    RowNormal,
+    RowHighlight,
+    BadgeReady,
+    ArteRowNormal,
+    ArteRowHighlight,
+    TabNormal,
+    TabActive,
+    DirNeutral,
+    DirUp,
+    DirSide,
+    DirDown,
+    MenuPanel,
+    MenuTitle,
+};
+// Whether the menu pieces are loaded (with the HUD art).
+bool menuArtLoaded();
+// Draws `piece` so its visible panel fills `min`..`max` (a glow margin baked into the piece is drawn outside), the
+// edges kept at `scale` of their size (9-slice); fixed-size pieces are stretched whole. False when not loaded.
+bool drawMenuPiece(ImDrawList* draw, MenuPiece piece, ImVec2 min, ImVec2 max, float scale);
 // Whether character `character`'s (1 Jude .. 9 Ludger) portrait is loaded.
 bool versusFaceLoaded(std::uint32_t character);
 // Draws that portrait clipped to a circle, mirrored left to right when asked. False when it is not loaded.

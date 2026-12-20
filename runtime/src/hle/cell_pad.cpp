@@ -311,6 +311,13 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
             tox2::requestVersusMenu();
         }
     }
+    // Local VS balance (RaeveinFG, 2026-12-20): a fighter with 0 AC cannot free-run away (L2 held); steps stay.
+    // The PvP back-off presses L2 for the round's winner on its own port and is left alone.
+    if (port < 2 && tox2::pvpLocalVsDuel() && tox2::outOfAc(port) &&
+        static_cast<std::int32_t>(port) != tox2::detail::g_pvp_forced_port.load()) {
+        state.button[kPadButtonDigital2] &= ~0x01u;      // L2
+        state.button[kPadButtonPressureFirst + 10] = 0;  // L2 pressure
+    }
     if ((g_pad_transform_block.load() & (1u << port)) != 0u) {
         // L3 and R3 in digital1: 0x02 and 0x04.
         constexpr std::uint16_t kSticks = 0x02u | 0x04u;
@@ -393,13 +400,17 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         if (!both) {
             forfeit_since[port] = {};
             forfeit_done[port] = false;
+            tox2::setForfeitHold(port, 0.0f);
         } else if (port < 2 && !forfeit_done[port]) {
             const auto now = std::chrono::steady_clock::now();
             if (forfeit_since[port] == std::chrono::steady_clock::time_point{}) forfeit_since[port] = now;
+            tox2::setForfeitHold(port, std::min(1.0f, std::chrono::duration<float>(now - forfeit_since[port]) /
+                                                              std::chrono::duration<float>(kForfeitHold)));
             const std::uint32_t to_win = tox2::pvpRoundsToWin();
             const bool decided = tox2::pvpScore(0) >= to_win || tox2::pvpScore(1) >= to_win;
             if (now - forfeit_since[port] >= kForfeitHold && !decided) {
                 forfeit_done[port] = true;
+                tox2::setForfeitHold(port, 0.0f);
                 const int winner = port == 0 ? 1 : 0;
                 tox2::awardPvpSet(winner);
                 logInfo("PVP: P{} forfeits (L3 + R3 held 2 s); the set goes to P{}", port + 1, winner + 1);
