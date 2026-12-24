@@ -17,12 +17,13 @@ Fighting-game style 1v1 for *Tales of Xillia 2*, built on this recompilation.
 
 **Versus** turns the game's battles into proper duels: pick **Versus** at the start screen for Local VS and Training, or **Vanilla** for the normal game.
 
-- **Local VS:** two players, Best of 3 or Best of 5 rounds, fighter select, arte select with all 16 slots per character, control mode locked at select, and a hold-to-forfeit.
-- **Training:** a full practice page (F2 / Select) with a configurable dummy — guard and dodge behaviour, air tech, HP recovery, damage, TP and AC settings — and an instant reset.
-- **Balanced rules:** TP regeneration, max TP by level, healing limits, halved ailment durations, a Stun rule with a re-apply window, and AC that grows as you lose rounds. Prefer the game's own rules? Pick **Chaos** per character instead.
+- **Local VS:** two players, best of 5 or best of 3, fighter select, 8 plain artes and 8 with L1 for every fighter (Ludger has 8 per weapon), and a hold-to-forfeit.
+- **Training:** hold Select (keyboard: F2) for the settings. A dummy that guards, dodges, recovers in the air and plays back your recorded moves, a frame meter, attack data, input history, and HP, damage, TP and AC settings. L3 + R3 puts both fighters back at their starts. [How to use it](https://github.com/RaeveinFG/tox2-pvp-duel#training).
+- **Online:** matches and training together over the internet, against players with the same version.
+- **Balanced rules:** TP from normal attacks and perfect dodges, max TP by level, healing limits, ailments that last half as long, a Stun rule with a re-apply window, and AC that grows as you lose rounds. Prefer the game's own ailment rules? Pick **Chaos** per character instead.
 - **New presentation:** a new HUD pack, menus and round ribbon drawn for Versus, in the Cinzel and Inter fonts.
 
-**Latest release: [v1.5.0](https://github.com/RaeveinFG/ToX2-Versus-Recomp/releases/tag/launcher-v1.5.0)** — download `tox2-pvp-launcher.exe`, point it at your own copy of the game, and it builds Versus into its own `tox2-pvp` folder with its own saves. Your normal install is not touched.
+**Latest release: [v1.5.0 on tox2-pvp-duel](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest)** — download `tox2-pvp-launcher.exe` there, not from this repository. Point it at your own copy of the game, and it builds Versus into its own `tox2-pvp` folder with its own saves. Your normal install is not touched.
 
 No game files, game text or game art are included. Arte names and other game text are read from your own copy at runtime. See [CREDITS.md](CREDITS.md) for who made what.
 
