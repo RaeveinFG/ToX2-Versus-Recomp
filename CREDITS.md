@@ -2,7 +2,7 @@
 
 ## Versus mod
 
-- **Raevein** — testing, balance, HUD pack and menu pieces.
+- **Raevein** — testing, ideas, balance, HUD pack and menu pieces.
 - **Raven** — menu art, icons, HUD layout, round ribbon, announcer voice (arrives with sound support).
 
 ## Base project
